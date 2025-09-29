@@ -1,0 +1,171 @@
+#Plotting for Figure 5
+#Load libraries
+```{r}
+library(dplyr)
+library(tibble)
+library(stringr)
+library(circlize)
+library(readr)
+library(enrichR)
+library(lme4)
+library(lmerTest)
+library(philentropy)
+library(ggplot2)
+library(circlize)
+library(ComplexHeatmap)
+library(cowplot)
+library(dplyr)
+library(magrittr)
+library(Matrix)
+library(purrr)
+library(reshape2)
+library(S4Vectors)
+library(tibble)
+library(png)
+library(RColorBrewer)
+```
+
+#Cell-type variable isoform analysis
+```{r}
+###DESeq2 analysis of cell type variable isoform expression
+
+#import combined naive isoform count matrix 
+tx_dds <- readRDS('/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/allnaivecells_isoform_by_type.rds')
+#already performed LRT on this dataset (Full: ~sex+batch+celltype, Reduced: ~sex+batch)
+
+#Get results
+tx_res_LRT <- results(tx_dds)
+tx_sig_res_LRT <- tx_res_LRT %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble() %>% 
+              filter(padj < .05)
+
+#Get norm counts per cell type per isoform
+norm_counts <- data.frame(sapply( levels(tx_dds$type), function(lvl) rowMeans(counts(tx_dds)[,tx_dds$type == lvl, drop=F] ) ))
+#subset to celltype sig
+norm_counts <- norm_counts[tx_sig_res_LRT$gene,]
+
+#Add gene level annotations to isoforms
+annotes <- read_tsv('/atium/Data/projects/sheridansinglecell/ref_files/gencodevM32_annotes.tsv')
+#clean it up
+sorted <- annotes[order(annotes$Gene),]
+
+annotation <- vector()
+for(tx in rownames(norm_counts)){
+if (length(sorted[sorted$Transcript==tx,'Gene'][[1]])==1){
+annotation <- append(annotation,sorted[sorted$Transcript==tx,'Gene'][[1]])}
+else{annotation <- append(annotation,'none')}}
+
+norm_counts$annote <- annotation
+norm_counts$qval <- tx_sig_res_LRT[tx_sig_res_LRT$gene%in%rownames(norm_counts),'padj'][[1]]
+norm_counts$isoform <- rownames(norm_counts)
+#write_tsv(norm_counts,'/atium/Data/projects/sheridansinglecell/Fig2/cell_type_sigs.tsv')
+```
+
+#Differential expression of S100a16 isoforms in Astro and Olig types
+```{r}
+#Get average cell type counts for S100a16-202 and -201
+#ENSMUST00000098911.10
+count <- vector()
+type <- vector()
+for (cell in colnames(tx_dds)){
+  #get norm counts
+  count <- append(count,counts(tx_dds["ENSMUST00000098911.10",cell])[[1]])
+  #get type
+  type <- append(type,as.character(colData(tx_dds)[cell,'type']))
+}
+
+df_1 <- data.frame(count,type)
+
+#subset to astro and olig
+sub_df <- df_1[df_1$type%in%c('Olig 1','Astrocyte'),]
+sub_stats <- summarySE(sub_df, measurevar="count", groupvars="type")
+
+#ENSMUST00000098910.3
+count <- vector()
+type <- vector()
+for (cell in colnames(tx_dds)){
+  #get norm counts
+  count <- append(count,counts(tx_dds["ENSMUST00000098910.3",cell])[[1]])
+  #get type
+  type <- append(type,as.character(colData(tx_dds)[cell,'type']))
+}
+
+df_2 <- data.frame(count,type)
+
+#subset to astro and olig
+sub_df2 <- df_2[df_2$type%in%c('Olig 1','Astrocyte'),]
+
+#get stats
+sub_stats2 <- summarySE(sub_df2, measurevar="count", groupvars="type")
+pairwise.wilcox.test(sub_df2$count, sub_df2$type,
+                 p.adjust.method = "BH")
+
+sub_stats$Transcript <- "ENSMUST00000098911.10"
+sub_stats2$Transcript <- "ENSMUST00000098910.3"
+
+#Make plots for each isoform
+#ENSMUST00000098911.10
+sub_plot1 <- ggplot(sub_stats, aes(x=type, y=count,color=Transcript)) + 
+    geom_errorbar(aes(ymin=count-se, ymax=count+se), width=.1,size=.5) +
+    geom_line(aes(group=Transcript),size=.5)+geom_point(size=3)+theme_classic()+ylab('Normalized Counts/Cell')+ xlab('')+theme(axis.text.x = element_text(angle = 45, hjust=1,size=10))+labs(title='ENSMUST00000098911.10')+scale_color_manual(values=c("#3a3088","grey"))+ylim(0,1)+ theme(legend.position="none")
+#add these stats in post
+saveRDS(sub_plot1,'/atium/Data/projects/sheridansinglecell/Fig2/ENSMUST00000098911.10.rds')
+
+
+#ENSMUST00000098910.3
+sub_plot2 <- ggplot(sub_stats2, aes(x=type, y=count,color=Transcript)) + 
+    geom_errorbar(aes(ymin=count-se, ymax=count+se), width=.1,size=.5) +
+    geom_line(aes(group=Transcript),size=.5)+geom_boxplot()+theme_classic()+ylab('Normalized Counts/Cell')+ xlab('')+theme(axis.text.x = element_text(angle = 45, hjust=1,size=10))+labs(title='ENSMUST00000098910.3')+scale_color_manual(values=c("#0099cd","grey"))+ylim(0,1)+ theme(legend.position="none")
+#add these stats in post
+#saveRDS(sub_plot2,'/atium/Data/projects/sheridansinglecell/Fig2/ENSMUST00000098910.3.rds')
+
+wilcox.test(count ~ type, data = sub_df)
+wilcox.test(count ~ type, data = sub_df2)
+```
+
+## Gives count, mean, standard deviation, standard error of the mean, and confidence interval (default 95%).
+##   data: a data frame.
+##   measurevar: the name of a column that contains the variable to be summariezed
+##   groupvars: a vector containing names of columns that contain grouping variables
+##   na.rm: a boolean that indicates whether to ignore NA's
+##   conf.interval: the percent range of the confidence interval (default is 95%)
+```{r}
+summarySE <- function(data=NULL, measurevar, groupvars=NULL, na.rm=FALSE,
+                      conf.interval=.95, .drop=TRUE) {
+    library(plyr)
+
+    # New version of length which can handle NA's: if na.rm==T, don't count them
+    length2 <- function (x, na.rm=FALSE) {
+        if (na.rm) sum(!is.na(x))
+        else       length(x)
+    }
+
+    # This does the summary. For each group's data frame, return a vector with
+    # N, mean, and sd
+    datac <- ddply(data, groupvars, .drop=.drop,
+      .fun = function(xx, col) {
+        c(N    = length2(xx[[col]], na.rm=na.rm),
+          mean = mean   (xx[[col]], na.rm=na.rm),
+          sd   = sd     (xx[[col]], na.rm=na.rm)
+        )
+      },
+      measurevar
+    )
+
+    # Rename the "mean" column    
+    datac <- rename(datac, c("mean" = measurevar))
+
+    datac$se <- datac$sd / sqrt(datac$N)  # Calculate standard error of the mean
+
+    # Confidence interval multiplier for standard error
+    # Calculate t-statistic for confidence interval: 
+    # e.g., if conf.interval is .95, use .975 (above/below), and use df=N-1
+    ciMult <- qt(conf.interval/2 + .5, datac$N-1)
+    datac$ci <- datac$se * ciMult
+
+    return(datac)
+}
+```
+

@@ -1,0 +1,213 @@
+#Plotting for Figure 2
+#Load libraries 
+```{r}
+library(Seurat)
+library(ggplot2)
+library(gplots)
+library(ComplexHeatmap)
+library(dplyr)
+library(tibble)
+library(stringr)
+library(circlize)
+library(readr)
+library(enrichR)
+library(lme4)
+library(lmerTest)
+library(philentropy)
+library(ggplot2)
+library(circlize)
+library(ComplexHeatmap)
+library(cowplot)
+library(dplyr)
+library(magrittr)
+library(Matrix)
+library(purrr)
+library(reshape2)
+library(S4Vectors)
+library(tibble)
+library(png)
+library(RColorBrewer)
+```
+
+#ONT and Illumina size dist
+```{r}
+#can just get read lengths from cell fastas with a python scritty 
+illumina <- read_tsv(file='/atium/Data/projects/sheridansinglecell/Fig2/illumina/illumina_lengths.tsv')
+ont <- read_tsv(file='/atium/Data/projects/sheridansinglecell/Fig2/ont/ont_lengths.tsv')
+
+illumina_lengths <- illumina$Actual
+ont_lengths <- ont$Actual
+
+ill <- data.frame(rep('Illumina',length(illumina_lengths)),illumina_lengths)
+names(ill) <-c('platform','length')
+
+ont2 <- data.frame(rep('ONT',length(ont_lengths)),ont_lengths)
+names(ont2) <-c('platform','length')
+
+hist_df <- rbind(ont2,ill)
+
+length_hist <- ggplot(hist_df, aes(x=length, fill=factor(platform,levels=c('ONT','Illumina'))))+stat_density(aes(x=length, y=..scaled..,color=platform), position="dodge", geom="line",linewidth=1.5)+xlim(0,4000)+scale_color_manual(values=c("#d98f28","#454d8b"))+ylab('density')+xlab('Insert Size (bases)')+theme_classic()+ggtitle('Insert Size Distribution of Cellular Reads')+theme(axis.title.x=element_text(color='black',size=15),axis.text.x=element_text(size=10,color='black'))+theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'),plot.title=element_text(size=17,colour='black'))
+length_hist
+```
+
+#% full-length bar with stats
+```{r}
+illumina <- read_tsv(file='/atium/Data/projects/sheridansinglecell/Fig2/illumina/illumina_lengths.tsv')
+ont <- read_tsv(file='/atium/Data/projects/sheridansinglecell/Fig2/ont/ont_lengths.tsv')
+
+#Get %ages
+illumina$fl <- (illumina$Actual/illumina$Predicted)*100
+ont$fl <- (ont$Actual/ont$Predicted)*100
+illumina$platform <- rep('illumina',length(illumina$fl))
+ont$platform <- rep('ont',length(ont$fl))
+
+ont_df <- data.frame(ont$fl,'ont')
+illumina_df <- data.frame(illumina$fl,'illumina')
+colnames(ont_df) <- c('fl','platform')
+colnames(illumina_df) <- c('fl','platform')
+
+data_stats <- rbind(illumina_df,ont_df)
+
+#hist(illumina$fl)
+#hist(ont$fl)
+#distributions are tailed, use mann whit
+wilcox.test(ont$fl, illumina$fl, alternative = "two.sided")
+#W = 3.8032e+13, p-value < 2.2e-16
+
+#for plotting
+ont_df <- data.frame(mean(ont$fl),'ont',sd(ont$fl)/sqrt(length(ont$fl)))
+illumina_df <- data.frame(mean(illumina$fl),'illumina',sd(illumina$fl)/sqrt(length(illumina$fl)))
+
+colnames(ont_df) <- c('fl','platform','stderr')
+colnames(illumina_df) <- c('fl','platform','stderr')
+data_plot <- rbind(illumina_df,ont_df)
+
+###Plot
+plot_frame <- rbind(illumina,ont)
+
+p <- ggplot(plot_frame, aes(x=factor(platform,level=c('ont','illumina')), y=fl,fill=platform))+ 
+  geom_boxplot(outlier.shape = NA) +
+  scale_y_continuous(limits = quantile(plot_frame$fl, c(0.1, 0.9)))+scale_fill_manual(values=c("#d98f28","#454d8b"))+ylab('% of Reference Length')+xlab('')+ theme_bw()
+```
+
+
+#Grouped bar for mapping plot
+```{r}
+###Get salmon stats
+illumina_salmon <- read_tsv('/atium/Data/projects/sheridansinglecell/Fig2/illumina/illumina_salmon_stats.tsv')
+
+#convert to %ages and format for stacked bar with error
+illumina_salmon$Assigned <- illumina_salmon$Assigned/illumina_salmon$Total*100
+illumina_salmon$Ambig <- illumina_salmon$Ambig/illumina_salmon$Total*100
+illumina_salmon$Unique <- illumina_salmon$Unique/illumina_salmon$Total*100
+illumina_salmon$Platform <- rep('illumina',length(illumina_salmon$Total))
+illumina_ambig <- data.frame(mean(illumina_salmon$Ambig),'ambig','illumina',sd(illumina_salmon$Ambig)/sqrt(length(illumina_salmon$Ambig)))
+illumina_ass <- data.frame(mean(illumina_salmon$Assigned),'total','illumina',sd(illumina_salmon$Assigned)/sqrt(length(illumina_salmon$Assigned)))
+illumina_unique <- data.frame(mean(illumina_salmon$Unique),'unique','illumina',sd(illumina_salmon$Unique)/sqrt(length(illumina_salmon$Unique)))
+colnames(illumina_ambig) <- c('percent','mapping','platform','stderr')
+colnames(illumina_unique) <- c('percent','mapping','platform','stderr')
+colnames(illumina_ass) <- c('percent','mapping','platform','stderr')
+illumina_df <- rbind(illumina_unique,illumina_ambig,illumina_ass)
+
+
+ont_salmon <- read_tsv('/atium/Data/projects/sheridansinglecell/Fig2/ont/ont_salmon_stats.tsv')
+ont_salmon <- ont_salmon[ont_salmon$Total>0,]
+ont_salmon$Assigned <- ont_salmon$Assigned/ont_salmon$Total*100
+ont_salmon$Ambig <- ont_salmon$Ambig/ont_salmon$Total*100
+ont_salmon$Unique <- ont_salmon$Unique/ont_salmon$Total*100
+ont_salmon$Platform <- rep('ont',length(ont_salmon$Total))
+ont_ambig <- data.frame(mean(ont_salmon$Ambig),'ambig','ont',sd(ont_salmon$Ambig)/sqrt(length(ont_salmon$Ambig)))
+ont_ass <- data.frame(mean(ont_salmon$Assigned),'total','ont',sd(ont_salmon$Assigned)/sqrt(length(ont_salmon$Assigned)))
+ont_unique <- data.frame(mean(ont_salmon$Unique),'unique','ont',sd(ont_salmon$Unique)/sqrt(length(ont_salmon$Unique)))
+colnames(ont_ambig) <- c('percent','mapping','platform','stderr')
+colnames(ont_unique) <- c('percent','mapping','platform','stderr')
+colnames(ont_ass) <- c('percent','mapping','platform','stderr')
+ont_df <- rbind(ont_unique,ont_ambig,ont_ass)
+#need vert adjustments for stacked error bars
+#height of unique mapped bar needs to be added
+ont_df$vadj <- 0
+ont_df[ont_df$mapping=='ambig','vadj']<-ont_df[ont_df$mapping=='unique','percent']
+
+illumina_df$vadj <- 0
+illumina_df[illumina_df$mapping=='ambig','vadj']<-illumina_df[illumina_df$mapping=='unique','percent']
+
+plot_df <- rbind(illumina_df,ont_df)
+
+
+###Plot
+
+p <- ggplot(plot_df, aes(x=factor(mapping,level=c('total','unique','ambig')), y=percent)) +
+  geom_bar(stat="identity",position=position_dodge(),aes(fill=factor(platform,level=c('ont','illumina')))) +
+  geom_errorbar(aes(ymin=percent-stderr,ymax=percent+stderr),
+                width=.2,position=position_dodge(.9,preserve='single'))+scale_fill_manual(values=c("#454d8b","#d98f28"))+ylab('% UMIs (per cell)')+xlab('')+ theme_bw()+labs(fill='platform')
+
+#meaningful stats to add to plot
+#all of the % data are parametric so can stick with Welchs
+#Welch's Two Sample T-Test
+welchs_df <- rbind(ont_salmon,illumina_salmon)
+ambig_stats <- t.test(Ambig ~ Platform, data = welchs_df)
+unique_stats <- t.test(Unique ~ Platform, data = welchs_df)
+ass_stats <- t.test(Assigned ~ Platform, data = welchs_df)
+```
+
+#Get those same values just normalized to total assigned, to make it clear where the salmon assignments come from
+```{r}
+illumina_salmon <- read_tsv('/atium/Data/projects/sheridansinglecell/Fig2/illumina/illumina_salmon_stats.tsv')
+illumina_salmon <- illumina_salmon[illumina_salmon$Total>0,]
+#convert to %ages and format for stacked bar with error
+illumina_salmon$Unique <- illumina_salmon$Unique/illumina_salmon$Assigned*100
+illumina_salmon$Ambig <- illumina_salmon$Ambig/illumina_salmon$Assigned*100
+illumina_salmon$Platform <- rep('illumina',length(illumina_salmon$Total))
+illumina_ambig <- data.frame(mean(illumina_salmon$Ambig),'ambig','illumina',sd(illumina_salmon$Ambig)/sqrt(length(illumina_salmon$Ambig)))
+illumina_unique <- data.frame(mean(illumina_salmon$Unique),'unique','illumina',sd(illumina_salmon$Unique)/sqrt(length(illumina_salmon$Unique)))
+colnames(illumina_ambig) <- c('percent','mapping','platform','stderr')
+colnames(illumina_unique) <- c('percent','mapping','platform','stderr')
+illumina_df <- rbind(illumina_unique,illumina_ambig)
+
+
+ont_salmon <- read_tsv('/atium/Data/projects/sheridansinglecell/Fig2/ont/ont_salmon_stats.tsv')
+ont_salmon <- ont_salmon[ont_salmon$Total>0,]
+ont_salmon$Ambig <- ont_salmon$Ambig/ont_salmon$Assigned*100
+ont_salmon$Unique <- ont_salmon$Unique/ont_salmon$Assigned*100
+ont_salmon$Platform <- rep('ont',length(ont_salmon$Total))
+ont_ambig <- data.frame(mean(ont_salmon$Ambig),'ambig','ont',sd(ont_salmon$Ambig)/sqrt(length(ont_salmon$Ambig)))
+ont_unique <- data.frame(mean(ont_salmon$Unique),'unique','ont',sd(ont_salmon$Unique)/sqrt(length(ont_salmon$Unique)))
+colnames(ont_ambig) <- c('percent','mapping','platform','stderr')
+colnames(ont_unique) <- c('percent','mapping','platform','stderr')
+ont_df <- rbind(ont_unique,ont_ambig)
+
+#need vert adjustments for stacked error bars
+#height of ambig mapped bar needs to be adjusted by height of unique bar
+ont_df$vadj <- 0
+ont_df[ont_df$mapping=='ambig','vadj']<-ont_df[ont_df$mapping=='unique','percent']
+
+illumina_df$vadj <- 0
+illumina_df[illumina_df$mapping=='ambig','vadj']<-illumina_df[illumina_df$mapping=='unique','percent']
+
+plot_df <- rbind(illumina_df,ont_df)
+
+###Plot
+p <- ggplot(plot_df, aes(x=factor(platform,level=c('ont','illumina')), y=percent)) +
+  geom_bar(stat="identity",position="stack",aes(fill=factor(mapping,level=c('ambig','unique')))) +
+  geom_errorbar(aes(ymin=(percent-stderr)+vadj,ymax=(percent+stderr)+vadj),
+                width=.2,position=position_dodge(0,preserve='single'))+scale_fill_manual(values=c("#a9a9a9","#888888"))+ylab('% Salmon Isoform Counts (per cell)')+xlab('')+ theme_classic()+labs(fill='from mapping')
+p
+```
+
+###########################
+#SUPPLEMENTARY FIGS
+#From primary transcriptome alignments
+#actual length/predicted length
+```{r}
+ont_lengths <- read_tsv('/atium/Data/projects/sheridansinglecell/Fig2/ont/ont_lengths.tsv')
+#subsample this to like 1M reads
+ont_lengths <- ont_lengths[sample(rownames(ont_lengths),1000000),]
+
+ont_plot <- ggplot(ont_lengths, aes(x=Predicted, y=Actual) ) + stat_density_2d(
+  geom = "raster",
+  aes(fill = after_stat(density)),
+  contour = FALSE) +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0))+xlim(0,3000)+ylim(0,3000)+theme_classic()+labs(x = "Reference Transcript Length (bases)", y = "Observed Read Length (bases)")+scale_fill_continuous(name='Read Count Density')+theme(axis.title.x=element_text(color='black',size=15),axis.text.x=element_text(size=10,color='black'))+theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'),plot.title=element_text(size=17,colour='black'))+scale_fill_gradientn(colors = c('transparent',viridis::viridis_pal()(10)))
+ont_plot
+```

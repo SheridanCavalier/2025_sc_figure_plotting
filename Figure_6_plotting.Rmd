@@ -1,0 +1,1049 @@
+#Plotting for Figure 6
+#Load libraries
+```{r}
+library(cowplot)
+library(dplyr)
+library(magrittr)
+library(Matrix)
+library(purrr)
+library(reshape2)
+library(S4Vectors)
+library(tibble)
+library(SingleCellExperiment)
+library(pheatmap)
+library(png)
+library(DESeq2)
+library(RColorBrewer)
+library(dplyr)
+library(tibble)
+library(stringr)
+library(circlize)
+library(readr)
+library(enrichR)
+library(lme4)
+library(lmerTest)
+library(philentropy)
+library(ggplot2)
+library(circlize)
+```
+
+#Make big dataframe classifying experience-variable isoforms by gene splicing behavior
+```{r}
+###Make dataframe 
+#store cell type and gene class (i.e. single-isoform gene, spliced gene and iso diff, spliced iso diff only)
+
+#load sig genes and isos 
+exp_genes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_genes.tsv')
+colnames(exp_genes) <- c('Gene_ID','Gene','Experience','Celltype','Q')
+
+exp_tx <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+colnames(exp_tx) <- c('Transcript_Name','Transcript','Experience','Celltype','Q','Gene_ID','Gene')
+
+#get gene:isoform annotations
+annotes <- read_tsv('/atium/Data/projects/sheridansinglecell/ref_files/gencodevM32_annotes.tsv')
+sorted <- annotes[order(annotes$Gene),]
+
+###Start building dataframe by cell type
+###CA1
+
+#subset exp_tx to cell type
+temp_df <- exp_tx[exp_tx$Celltype=='CA1',]
+#temp_df$Gene contains all of the genes that exp var isos belong to
+
+#Get overall CA1 counts to get shortlist of expressed transcripts
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,] 
+
+#temp_tx is now standing list of CA1-expressed transcripts
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+#classify genes in temp_df$Gene by splicing behavior (i.e. alt spliced if > 1 iso expressed in cell type)
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes (length os expressed transcripts is 1)
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='CA1','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('CA1',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df <- data.frame(class,type,number)
+rm(dds)
+
+###CA2
+temp_df <- exp_tx[exp_tx$Celltype=='CA2',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA2/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='CA2','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('CA2',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###CA3
+temp_df <- exp_tx[exp_tx$Celltype=='CA3',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA3/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,] 
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='CA3','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('CA3',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Astrocyte
+temp_df <- exp_tx[exp_tx$Celltype=='Astrocyte',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Astrocyte/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Astrocyte','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Astrocyte',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Dentate_1
+temp_df <- exp_tx[exp_tx$Celltype=='Dentate_1',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_1/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Dentate_1','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Dentate_1',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Dentate_2
+temp_df <- exp_tx[exp_tx$Celltype=='Dentate_2',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_2/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Dentate_2','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Dentate_2',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Dentate_3
+temp_df <- exp_tx[exp_tx$Celltype=='Dentate_3',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_3/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Dentate_3','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Dentate_3',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Endothelial
+temp_df <- exp_tx[exp_tx$Celltype=='Endothelial',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Endothelial/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Endothelial','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Endothelial',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Microglia
+temp_df <- exp_tx[exp_tx$Celltype=='Microglia',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Microglia_1/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Microglia','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Microglia',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Neuroblast
+temp_df <- exp_tx[exp_tx$Celltype=='Neuroblast',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Neuroblast/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+#split genes into three classes
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Neuroblast','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Neuroblast',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Olig_1
+temp_df <- exp_tx[exp_tx$Celltype=='Olig_1',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Olig_1/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Olig','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Olig_1',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+
+#Olig_2
+temp_df <- exp_tx[exp_tx$Celltype=='Olig_2',]
+
+#for gene in temp_df, classify into one of three groups 
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Olig_2/tx_se_gencode_LRT.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,] #rownames(counts) is now the standing list of expressed transcripts in CA1
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+#split genes into three classes
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Olig','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Olig_2',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###OPC
+temp_df <- exp_tx[exp_tx$Celltype=='OPC',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/OPC/tx_scaled_cond_nobatch.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='OPC','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('OPC',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Pericyte
+temp_df <- exp_tx[exp_tx$Celltype=='Pericyte',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Pericyte/tx_se_gencode_LRT.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Pericyte','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Pericyte',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+###Progenitor
+temp_df <- exp_tx[exp_tx$Celltype=='Progenitor',]
+
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Progenitor/tx_se_gencode_LRT.rds')
+counts <- counts(dds,normalized=FALSE)
+#only get expressed isoforms
+counts <- counts[rowSums(counts)>0,]
+temp_tx <- sorted[sorted$Transcript%in%rownames(counts),]
+
+single_iso <- vector() #only expresses one isoform in the cell type
+spliced_gene <- vector() #expresses multiple isoforms, gene AND iso were sig
+spliced_no_gene <- vector() #expresses multiple isoforms, ONLY iso was sig
+for (gene in temp_df$Gene){
+  #for single-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])==1){single_iso <- append(single_iso,gene)}
+  #for multi-isoform genes
+  if (length(temp_tx[temp_tx$Gene==gene,'Transcript'][[1]])>1){
+    #if its also found in the exp var gene data
+    if (gene%in%exp_genes[exp_genes$Celltype=='Progenitor','Gene'][[1]]){spliced_gene <- append(spliced_gene,gene)}
+    else {spliced_no_gene <- append(spliced_no_gene,gene)}
+  }}
+class <- c('iso=gene','iso_only','iso_and_gene')
+type <- rep('Progenitor',3)
+number <- c(length(single_iso),length(spliced_no_gene),length(spliced_gene))
+df1 <- data.frame(class,type,number)
+df <- rbind(df,df1)
+rm(dds)
+
+#save this df so we dont have to do this part over 
+#saveRDS(df,'/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/Fig_6/iso_vs_gene_df_all.rds')
+```
+
+###Make stacked bar, percent bar and boxplot
+```{r}
+exp_tx <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+colnames(exp_tx) <- c('Transcript_Name','Transcript','Experience','Celltype','Q','Gene_ID','Gene')
+
+df <- readRDS('/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/Fig_6/iso_vs_gene_df_all.rds')
+
+#add Inhibitory
+type <- rep('Inhibitory',3)
+class <- c('iso=gene','iso_only','iso_and_gene')
+number <- c(0,0,0)
+
+inhib_df <- data.frame(class,type,number)
+df <- rbind(df,inhib_df)
+
+iso_vs_gene <- ggplot(df, aes(fill=factor(class,levels=c('iso_only','iso_and_gene','iso=gene')), y=number, x=type))+ geom_bar(position="stack", stat="identity")+scale_fill_manual(values = c("#3a3088","#00bade","#d98f28"),labels=c("iso_only" = "Alt-spliced: NOT detected at gene level", "iso=gene"="Single-isoform gene", "iso_and_gene"="Alt-spliced: detected at gene level"))+theme_bw()+guides(fill=guide_legend(title="Gene Class"))+ylab('Experience-Variable Isoforms')+xlab('')+theme(axis.title.x=element_blank(),axis.text.x=element_blank(),axis.ticks.x=element_blank())+theme(panel.grid.major.x = element_blank(),panel.grid.major.y = element_line( size=.5, color="#666666"),panel.grid.minor.y = element_line( size=.5, color="#999999"))+ theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'))
+
+#Would be nice to have % underneath for easier comparison of those values
+#convert to percentages it will be easier to have the axes labeled correctly 
+percs <- vector()
+for (celltype in unique(exp_tx$Celltype)){
+  total <- sum(df[df$type==celltype,'number'])
+  percs <- append(percs,df[df$type==celltype,'number']/sum(df[df$type==celltype,'number'])*100)
+}
+#add Inhib
+percs <- append(percs,c(0,0,0))
+df$percentage <- percs
+
+perc <- ggplot(df, aes(fill=factor(class,levels=c('iso_only','iso_and_gene','iso=gene')), y=percentage, x=type))+ geom_bar(position="stack", stat="identity")+scale_fill_manual(values = c("#3a3088","#00bade","#d98f28"),labels=c("iso_only" = "Alt-spliced: NOT detected at gene level", "iso=gene"="Single-isoform gene", "iso_and_gene"="Alt-spliced: detected at gene level"))+theme_classic()+guides(fill="none")+ylab('%')+xlab("Cell Type")+theme(axis.title.x=element_blank(),axis.text.x=element_text(size=15,color='black',angle=50,hjust=1,vjust=1),axis.ticks.x=element_blank())+theme(panel.grid.major.x = element_blank(),panel.grid.major.y = element_blank(),panel.grid.minor.y = element_blank())+ theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'))
+perc
+
+#make boxplot
+box <- ggplot(df, aes(x=factor(class,levels=c('iso=gene','iso_and_gene','iso_only')),y=percentage,color=factor(class,levels=c('iso=gene','iso_and_gene','iso_only')))) + 
+geom_boxplot(outlier.shape=NA)+ geom_jitter(shape=16,size=4, position=position_jitter(0.2))+scale_fill_manual(values=c("#d98f28", "#00bade", "#3a3088"))+scale_color_manual(values=c("#d98f28", "#00bade", "#3a3088"))+theme_classic()+guides(color="none")+ylab('% per Cell Type')+xlab("Gene Class")+theme(axis.title.x=element_blank(),axis.text.x=element_text(size=15,color='black',angle=50,vjust=.55),axis.ticks.x=element_blank())+theme(panel.grid.major.x = element_blank(),panel.grid.major.y = element_blank(),panel.grid.minor.y = element_blank())+ theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'))
+box
+
+#median %age of each class
+#iso=gene <- median(df[df$class=='iso=gene','percentage']) 15%
+#iso_only <- median(df[df$class=='iso_only','percentage']) 21.3%
+#iso_and_gene <- median(df[df$class=='iso_and_gene','percentage']) 53.6%
+
+#arrange so they look decent
+library(ggpubr)
+noneplot <- ggplot()+theme_void()
+final_gene_iso <- ggarrange(iso_vs_gene, noneplot, perc, box,ncol = 2,nrow=2,common.legend=TRUE,legend='right')
+```
+
+#CA1 isoform radial plot with Arpc2 and Baiap2 transcripts labeled
+```{r}
+###Get isoform counts matrix for CA1
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/tx_scaled_cond_nobatch.rds')
+
+#depth-normalize read counts
+scalef <- mean(colSums(counts(dds,normalized=FALSE)))
+sizes <- scalef/colSums(counts(dds,normalized=FALSE))
+sizeFactors(dds) <- 1/sizes
+
+#get average normalized counts per cell per condition
+norm_counts <- sapply(levels(dds$condition), function(lvl) rowMeans(counts(dds,normalized=TRUE)[,dds$condition == lvl, drop=F]))
+
+#scale so they fit on plot nicely
+norm_counts <- log2(norm_counts+1)
+
+###Functions for cartesian/polar schtuff
+#R takes radians
+rad2deg <- function(rad) {(rad * 180) / (pi)}
+deg2rad <- function(deg) {(deg * pi) / (180)}
+
+#conversion from polar to cart so we can sum them
+cart <- function(r,t){
+  x= r*cos(deg2rad(t))
+  y=r*sin(deg2rad(t))
+  coords <- c(x,y)
+  return(coords)
+}
+
+#conversion from cartesian back to polar with quadrant awareness (I want the final r and theta in the dataframe too)
+polar <- function(x,y){
+  r= sqrt(x^2+y^2) 
+  #rules
+  ifelse(x>0,t<-atan(y/x),t)
+  ifelse(x<0,t<-atan(y/x)+pi,t)
+  ifelse(x==0 & y>0, t <- pi/2,t)
+  ifelse(x==0 & y<0,t=-pi/2,t)
+  coords <- c(r,t)
+  return(coords)
+}
+
+
+ this <- function(vector){ #vector has the r values of C,N,U in that order
+  #again angles are C=0,N=120,U=240 (just a circle divided into thirds)
+  #convert to cartesian to sum-- actually i think we can leave these in cartesian for plotting
+  c=cart(vector[1],0)
+  n=cart(vector[2],120)
+  u=cart(vector[3],240)
+  all=c+n+u
+  return(all)
+  }
+
+###Make dataframe of r,theta,x,y:
+#describe each transcripts average expression per experience with three polar coordinates (C = 0deg, U = 240, N=120)
+#sum them into one final (r,theta) (convert that to x,y for easy ggplot)
+
+#poot lovato
+poot <- norm_counts[rownames(counts(dds)[rowSums(counts(dds,normalized=TRUE))>0,]),]
+x <- vector()
+y <- vector()
+r <- vector()
+t <- vector()
+
+for (tx in rownames(poot)){
+  a=poot[tx,'Conditioned']
+  b=poot[tx,'Naive']
+  c=poot[tx,'Unconditioned']
+  input <- c(a,b,c)
+  xy <- this(input)
+  x <- append(x,xy[1])
+  y <- append(y,xy[2])
+  rt <- polar(xy[1],xy[2])
+  r <- append(r,rt[1])
+  t <- append(t,rt[2])
+}
+
+df2 <- data.frame(x,y,r,t)
+colnames(df2)=c('x','y','r','t')
+rownames(df2)=rownames(poot)
+df2$deg <- rad2deg(df2$t)
+df2$deg <- df2$deg%%360
+
+#Load master exp-reg isos tsv to classify them for plot coloring
+sig_genes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+colnames(sig_genes) <- c('Transcript_Name','Transcript','Experience','Cell_type','Q','Gene_ID','Gene')
+
+#restrict to CA1
+sig_genes <- sig_genes[sig_genes$Cell_type=='CA1',]
+
+#classify by experience
+c <- sig_genes[sig_genes$Experience=='C+','Transcript'][[1]]
+u <- sig_genes[sig_genes$Experience=='U+','Transcript'][[1]]
+n <- sig_genes[sig_genes$Experience=='N','Transcript'][[1]]
+
+cu <- sig_genes[sig_genes$Experience=='C+U+','Transcript'][[1]]
+cn <- sig_genes[sig_genes$Experience=='C+N','Transcript'][[1]]
+un <- sig_genes[sig_genes$Experience=='U+N','Transcript'][[1]]
+
+#import annotation tsv so we can label transcripts with common names
+annotes <- read_tsv('/atium/Data/projects/sheridansinglecell/ref_files/gencodevM32_annotes.tsv')
+sorted <- annotes[order(annotes$Gene),]
+
+#get the labels for the isos
+#Arpc2-201 ENSMUST00000006467.14
+#Arpc2-203 ENSMUST00000113820.9
+
+labels <- c('ENSMUST00000113820.9','ENSMUST00000006467.14','ENSMUST00000075180.12','ENSMUST00000106231.8')
+
+#radial circles (width=1.5 centered on 0, .25 increment steps)  
+circ_rads<-seq(-.75,.75,.25)
+
+#make data frame for geom path axes
+a <- vector()
+b <- vector()
+
+#add cols for point color and size
+df2$lab <-'ns'
+df2$order <- 1
+df2$sizes <- 'small'
+df2$q <-'>= .05'
+df2[c(c,cu,u,un,n,cn),'q'] <- '<.05'
+
+df2[c,'lab'] <- 'C+'
+df2[c,'order'] <- 2
+df2[cu,'lab'] <- 'C+U+'
+df2[cu,'order'] <- 3
+df2[u,'lab'] <- 'U+'
+df2[u,'order'] <-4
+df2[un,'lab'] <- 'U+N'
+df2[un,'order'] <- 5
+df2[n,'lab'] <- 'N'
+df2[n,'order'] <- 6
+df2[cn,'lab'] <- 'C+N'
+df2[cn,'order'] <- 7
+df2[labels,'order'] <- 8
+df2[c(c,cu,u,un,n,cn),'sizes'] <- 'large'
+df2[labels,'sizes'] <- 'xlarge'
+df2 <- df2[order(df2$order), ]
+
+a<-c(0,0)
+c_axis <- data.frame(rbind(a,this(c(.75,0,0))))
+u_axis <- data.frame(rbind(a,this(c(0,0,.75))))
+n_axis <- data.frame(rbind(a,this(c(0,.75,0))))
+
+cn_axis <- data.frame(rbind(a,this(c(.75,.75,0))))
+cu_axis <- data.frame(rbind(a,this(c(.75,0,.75))))
+un_axis <- data.frame(rbind(a,this(c(0,.75,.75))))
+
+colors =c('#f26724','#facb0e','#6cbe45','#6fcace','#3a53a4','#b0509e','#a9a9a9')
+
+p <- ggplot(data=df2,aes(x=x,y=y))+
+#aesthetics
+xlim(-1,1)+ylim(-1,1)+labs(x = "", y = "")+lapply(circ_rads,FUN=function(x)annotation_custom(circleGrob(gp=gpar(fill="transparent",col="#a9a9a9")),-x,x,-x,x))+ coord_fixed(ratio = 1)+geom_path(data = c_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = u_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = n_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = cu_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+geom_path(data = cn_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+geom_path(data = un_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+ theme(panel.background = element_blank(),axis.line=element_blank(),axis.text.x=element_blank(),axis.text.y=element_blank(),axis.ticks=element_blank(),axis.title.x=element_blank(),axis.title.y=element_blank())+
+#points
+geom_point(aes_string(color =factor(df2$lab,levels=c("C+","C+U+","U+","U+N","N","C+N","ns")),size=factor(df2$sizes,levels=c('small','large','xlarge'))),alpha = .8, shape = 16)+scale_colour_manual(values = colors)+scale_size_manual(values= c(.5,1,4))+guides(size=FALSE, color=guide_legend(title="Upregulated in:"))+
+#Axis labels and center hatchmark
+annotate(geom = "text", x = .9,y = 0,label = "C+",color = "black", size =10)+
+annotate(geom = "text", x = -.4,y = -.75,label = "U+",color = "black", size =10)+
+annotate(geom = "text", x = -.45,y = .75,label = "N",color = "black", size =10)+
+geom_point(x=0,y=0,size = 3,alpha = 1, color = "black",shape = 3)+
+ggtitle("CA1 Isoforms")+theme(
+plot.title = element_text(size=25, face="bold",vjust = -6,hjust = .1))  #+theme(legend.position = "none")
+
+#subset dataframe
+annotation_df <- df2
+annotation_df <- annotation_df[intersect(labels,rownames(df2)),]
+annotation_df$xend <- annotation_df$x*1.2
+annotation_df$yend <- annotation_df$y*1.2
+
+#get the nice names
+annotation_df$label <- sorted[sorted$Transcript%in%labels,'Transcript_Name'][[1]]
+
+#i want arrows coming from the origin outward
+#add arrow coordinates
+annotation_df$arrow_x_start <- 0
+annotation_df$arrow_y_start <- 0
+
+#shift the Baiap2-204 label a bit
+#annotation_df[annotation_df$label=='Baiap2-204','xend'] <- #annotation_df[annotation_df$label=='Baiap2-204','xend']+.033
+
+p <- p + geom_segment(data = annotation_df,aes_string(x="arrow_x_start",y="arrow_y_start",xend="x",yend="y"),arrow = arrow(length = unit(3, "mm")))+
+geom_text(data = annotation_df,aes_string(x = "xend", y = "yend", label = "label"),hjust = "outward",vjust = "outward",color = "black",size = 7,fontface = "italic")+geom_point(data = annotation_df,aes_string(x = "x", y = "y"),shape = 1,color = "black",size = 4.5)
+```
+
+#CA1 GENE radial expression plot with Baiap2 labeled
+```{r}
+### Get gene expression, convert average counts per experience to polar coords
+#load gene counts
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/genes_scaled_cond_nobatch.rds')
+
+#get average normalized counts per cell per condition
+norm_counts <- sapply(levels(dds$condition), function(lvl) rowMeans(counts(dds,normalized=TRUE)[,dds$condition == lvl, drop=F]))
+#scale so they fit on plot nicely
+norm_counts <- log2(norm_counts+1)
+
+#Functions for cartesian/polar schtuff
+#R takes radians
+rad2deg <- function(rad) {(rad * 180) / (pi)}
+deg2rad <- function(deg) {(deg * pi) / (180)}
+
+#conversion from polar to cart so we can sum them
+cart <- function(r,t){
+  x= r*cos(deg2rad(t))
+  y=r*sin(deg2rad(t))
+  coords <- c(x,y)
+  return(coords)
+}
+
+#conversion from cartesian back to polar with quadrant awareness (I want the final r and theta in the dataframe too)
+polar <- function(x,y){
+  r= sqrt(x^2+y^2) 
+  #rules
+  ifelse(x>0,t<-atan(y/x),t)
+  ifelse(x<0,t<-atan(y/x)+pi,t)
+  ifelse(x==0 & y>0, t <- pi/2,t)
+  ifelse(x==0 & y<0,t=-pi/2,t)
+  coords <- c(r,t)
+  return(coords)
+}
+
+
+ this <- function(vector){ #vector has the r values of C,N,U in that order
+  #again angles are C=0,N=120,U=240 (just a circle divided into thirds)
+  #convert to cartesian to sum-- actually i think we can leave these in cartesian for plotting
+  c=cart(vector[1],0)
+  n=cart(vector[2],120)
+  u=cart(vector[3],240)
+  all=c+n+u
+  return(all)
+  }
+
+#Make dataframe of r,theta,x,y:
+#describe each gene's average expression per experience with three polar coordinates (C = 0deg, U = 240, N=120)
+#sum them into one final (r,theta) (convert that to x,y for easy ggplot)
+
+#poot lovato
+poot <- norm_counts[rownames(counts(dds)[rowSums(counts(dds,normalized=TRUE))>0,]),]
+x <- vector()
+y <- vector()
+r <- vector()
+t <- vector()
+
+for (tx in rownames(poot)){
+  a=poot[tx,'Conditioned']
+  b=poot[tx,'Naive']
+  c=poot[tx,'Unconditioned']
+  input <- c(a,b,c)
+  xy <- this(input)
+  x <- append(x,xy[1])
+  y <- append(y,xy[2])
+  rt <- polar(xy[1],xy[2])
+  r <- append(r,rt[1])
+  t <- append(t,rt[2])
+}
+
+df2 <- data.frame(x,y,r,t)
+colnames(df2)=c('x','y','r','t')
+rownames(df2)=rownames(poot)
+df2$deg <- rad2deg(df2$t)
+df2$deg <- df2$deg%%360
+
+
+#Load master exp-reg genes tsv to classify genes by experience for plot coloring
+sig_genes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_genes.tsv')
+colnames(sig_genes) <- c('Gene_ID','Gene','Experience','Celltype','Q')
+
+#restrict to CA1
+sig_genes <- sig_genes[sig_genes$Celltype=='CA1',]
+
+#classify genes
+
+c <- sig_genes[sig_genes$Experience=='C+','Gene'][[1]]
+u <- sig_genes[sig_genes$Experience=='U+','Gene'][[1]]
+n <- sig_genes[sig_genes$Experience=='N','Gene'][[1]]
+
+cu <- sig_genes[sig_genes$Experience=='C+U+','Gene'][[1]]
+cn <- sig_genes[sig_genes$Experience=='C+N','Gene'][[1]]
+un <- sig_genes[sig_genes$Experience=='U+N','Gene'][[1]]
+
+#Plot it
+#labels
+labels <- c('Baiap2')
+#radial circles (width=1.5 centered on 0, .25 increment steps)  
+circ_rads<-seq(-.75,.75,.25)
+
+#make data frame for geom path axes
+a <- vector()
+b <- vector()
+
+#add cols for point color and size
+df2$lab <-'ns'
+df2$order <- 1
+df2$sizes <- 'small'
+df2$q <-'>= .05'
+df2[c(c,cu,u,un,n,cn),'q'] <- '<.05'
+
+df2[c,'lab'] <- 'C+'
+df2[c,'order'] <- 2
+df2[cu,'lab'] <- 'C+U+'
+df2[cu,'order'] <- 3
+df2[u,'lab'] <- 'U+'
+df2[u,'order'] <-4
+df2[un,'lab'] <- 'U+N'
+df2[un,'order'] <- 5
+df2[n,'lab'] <- 'N'
+df2[n,'order'] <- 6
+df2[cn,'lab'] <- 'C+N'
+df2[cn,'order'] <- 7
+df2[c(c,cu,u,un,n,cn),'sizes'] <- 'large'
+df2[labels,'sizes'] <- 'xlarge'
+df2 <- df2[order(df2$order), ]
+
+a<-c(0,0)
+c_axis <- data.frame(rbind(a,this(c(.75,0,0))))
+u_axis <- data.frame(rbind(a,this(c(0,0,.75))))
+n_axis <- data.frame(rbind(a,this(c(0,.75,0))))
+
+cn_axis <- data.frame(rbind(a,this(c(.75,.75,0))))
+cu_axis <- data.frame(rbind(a,this(c(.75,0,.75))))
+un_axis <- data.frame(rbind(a,this(c(0,.75,.75))))
+
+colors =c(rep("#888888",6),'#a9a9a9')
+
+###Plot
+#lay down outlines
+p <- ggplot(data=df2,aes(x=x,y=y))+
+#aesthetics
+xlim(-1,1)+ylim(-1,1)+labs(x = "", y = "")+lapply(circ_rads,FUN=function(x)annotation_custom(circleGrob(gp=gpar(fill="transparent",col="#a9a9a9")),-x,x,-x,x))+ coord_fixed(ratio = 1)+geom_path(data = c_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = u_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = n_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = cu_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+geom_path(data = cn_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+geom_path(data = un_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+ theme(panel.background = element_blank(),axis.line=element_blank(),axis.text.x=element_blank(),axis.text.y=element_blank(),axis.ticks=element_blank(),axis.title.x=element_blank(),axis.title.y=element_blank())+
+#add points
+geom_point(aes_string(color =factor(df2$lab,levels=c("C+","C+U+","U+","U+N","N","C+N","ns")),size=factor(df2$sizes,levels=c('small','large','xlarge'))),alpha = .8, shape = 16)+scale_color_manual(name="",values = as.character(colors))+scale_size_manual(values= c(.5,1.5,2))+guides(size=FALSE, color=guide_legend(title="Upregulated in:"))+
+#Axis labels and center hatchmark
+annotate(geom = "text", x = .9,y = 0,label = "C+",color = "black", size =7)+
+annotate(geom = "text", x = -.4,y = -.75,label = "U+",color = "black", size =7)+
+annotate(geom = "text", x = -.45,y = .75,label = "N",color = "black", size =7)+
+geom_point(x=0,y=0,size = 3,alpha = 1, color = "black",shape = 3)+
+ggtitle("CA1 Genes")+theme(
+plot.title = element_text(size=25, face="bold",vjust = -6,hjust = .1))  #+theme(legend.position = "none")
+
+#Add labels
+annotation_df <- df2
+annotation_df <- annotation_df[intersect(labels,rownames(df2)),]
+annotation_df$xend <- annotation_df$x*1.2
+annotation_df$yend <- annotation_df$y*1.2
+annotation_df$label <- labels
+
+##full plot
+p <- p + geom_segment(data = annotation_df,aes_string(x = "x",y = "y",xend = "xend",yend = "yend"))+ #arrow = arrow(length = unit(0, "mm"))
+geom_text(data = annotation_df,aes_string(x = "xend", y = "yend", label = "label"),hjust = "outward",vjust = "outward",color = "black",size = 4.5,fontface = "italic")+geom_point(data = annotation_df,aes_string(x = "x", y = "y"),shape = 1,color = "black",size = 2.5)
+```
+
+#Isoform expression barplot for Arpc2
+```{r}
+#Load master exp-reg isos tsv to classify them for plot coloring
+sig_genes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+colnames(sig_genes) <- c('Transcript_Name','Transcript','Experience','Celltype','Q','Gene_ID','Gene')
+
+sig_genes <- sig_genes[sig_genes$Celltype=='CA1',]
+
+#fetch expressed isoforms of that gene; need to load in annotations
+annotes <- read_tsv('/atium/Data/projects/sheridansinglecell/ref_files/gencodevM32_annotes.tsv')
+sorted <- annotes[order(annotes$Gene),]
+
+names <- vector()
+for (tx in sig_genes$Transcript){if (tx%in%sorted$Transcript){names <- append(names,sorted[sorted$Transcript==tx,'Transcript_Name'][[1]])}
+  else {append(names,'noname')}}
+sig_genes$names <- names
+
+#get isoform count matrix
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/tx_scaled_cond_nobatch.rds')
+scalef <- mean(colSums(counts(dds,normalized=FALSE)))
+sizes <- scalef/colSums(counts(dds,normalized=FALSE))
+sizeFactors(dds) <- 1/sizes
+
+#get normalized counts per cell; restrict to isoforms that are expressed in the cell type
+norm_counts <- counts(dds,normalized=TRUE)
+norm_counts <-norm_counts[rowSums(norm_counts)>0,]
+
+
+gene <- 'Arpc2'
+isos <- intersect(rownames(norm_counts),sorted[sorted$Gene==gene,'Transcript'][[1]])
+
+#put into a summary dataframe for plotting with mean and se
+isoform <- vector()
+experience <- vector()
+value <- vector()
+sd <- vector()
+n <- vector()
+for (iso in isos){
+values <- c(mean(norm_counts[iso,grep('FC',colnames(norm_counts))]),mean(norm_counts[iso,grep('UC',colnames(norm_counts))]),mean(norm_counts[iso,grep('NC',colnames(norm_counts))]))
+value <- append(value, values)
+
+sds <- c(sd(norm_counts[iso,grep('FC',colnames(norm_counts))]),sd(norm_counts[iso,grep('UC',colnames(norm_counts))]),sd(norm_counts[iso,grep('NC',colnames(norm_counts))]))
+sd <- append(sd,sds)
+
+ns <- c(length(norm_counts[iso,grep('FC',colnames(norm_counts))]),length(norm_counts[iso,grep('UC',colnames(norm_counts))]),length(norm_counts[iso,grep('NC',colnames(norm_counts))]))
+n <- append(n,ns)
+
+isoform <- append(isoform,rep(iso,3))
+experience <- append(experience,c('C+','U+','N'))
+}
+
+plot_df <- data.frame(isoform,experience,value,sd,n)
+plot_df$se <- plot_df$sd/sqrt(plot_df$n)
+
+#get the nice name
+Transcript <- vector()
+for (tx in plot_df$isoform){Transcript <- append(Transcript,sorted[sorted$Transcript==tx,'Transcript_Name'][[1]])}
+plot_df$Transcript <- Transcript
+
+p <- ggplot(plot_df,aes(x=factor(experience,levels=c('N','U+','C+')),y=value,fill=factor(Transcript,levels=c('Arpc2-201','Arpc2-203','Arpc2-202','Arpc2-204')))) + scale_fill_manual(values=c("#faca01","#6cbe45","#a9a9a9","#a9a9a9"))+geom_bar(position=position_dodge(),stat = "identity", color='black')+ geom_errorbar(position =position_dodge(.9),aes(ymin=value-se, ymax=value+se),width=.2)+theme_classic()+xlab("Experience")+ylab("Normalized Expression per Cell")+ggtitle(gene)+theme(axis.title.x=element_text(color='black',size=17),axis.text.x=element_text(size=15,color='black'))+theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'),plot.title=element_text(size=17,colour='black',face='italic'))+ guides(fill=guide_legend(title="Isoform"))
+
+p
+```
+
+###Norm 5' and 3' UTR lengths in CA1
+```{r}
+#After getting feature lengths from python script
+df <- read_tsv('/Fig_6/ca1_tx_features.tsv')
+
+#normalize UTR lengths by transcript length
+df$norm5 <- df$UTR5_Length/df$Tx_Length
+df$norm3 <- df$UTR3_Length/df$Tx_Length
+
+
+#want pairwise comparisons between sig isoforms in each experience vs within-gene others
+experience <- vector() #being one of four: C+,U+,N,rdm
+norm5 <- vector()
+norm3 <- vector()
+
+#the list of rdm are the transcripts not in sig
+temp1 <- setdiff(df$Transcript,temp$Transcript)
+
+#Look at the sig isoforms for each experience--inclusive, so they can be overlapping (like C+ isos will mostly ALSO be in U+)
+#just go through the three experiences like a list
+#get norm lengths and class for each protein coding sig isoform
+for (exp in c('C+','U+','N','Rdm')){
+  if (exp=='C+'){cond <- temp[temp$Experience%in%c('C+U+','C+','C+N'),'Transcript']
+  norm5 <- append(norm5,df[df$Transcript%in%cond,'norm5'][[1]])
+  norm3 <- append(norm3,df[df$Transcript%in%cond,'norm3'][[1]])
+  experience <- append(experience,rep('C+',length(df[df$Transcript%in%cond,'Transcript'][[1]])))
+  } 
+  if (exp=='U+'){cond <- temp[temp$Experience%in%c('C+U+','U+','U+N'),'Transcript']
+  norm5 <- append(norm5,df[df$Transcript%in%cond,'norm5'][[1]])
+  norm3 <- append(norm3,df[df$Transcript%in%cond,'norm3'][[1]])
+  experience <- append(experience,rep('U+',length(df[df$Transcript%in%cond,'Transcript'][[1]])))
+  }
+  if (exp=='N'){cond <- temp[temp$Experience%in%c('U+N','N','C+N'),'Transcript']
+  norm5 <- append(norm5,df[df$Transcript%in%cond,'norm5'][[1]])
+  norm3 <- append(norm3,df[df$Transcript%in%cond,'norm3'][[1]])
+  experience <- append(experience,rep('N',length(df[df$Transcript%in%cond,'Transcript'][[1]])))
+  }
+  if (exp=='Rdm'){cond <- temp1
+  norm5 <- append(norm5,df[df$Transcript%in%cond,'norm5'][[1]])
+  norm3 <- append(norm3,df[df$Transcript%in%cond,'norm3'][[1]])
+  experience <- append(experience,rep('Rdm',length(df[df$Transcript%in%cond,'Transcript'][[1]])))
+  }
+  }
+
+frame <- data_frame(norm5,norm3,experience)
+
+
+#stats, see if anything is sig
+#hist(norm5) and hist(norm3) don't look parametric so do KW
+kruskal.test(norm5 ~ experience, data = frame)
+pairwise.wilcox.test(frame$norm5, frame$experience,
+                 p.adjust.method = "BH")
+tgc <- summarySE(frame, measurevar="norm5", groupvars="experience")
+p5 <- ggplot(tgc, aes(x=experience, y=norm5)) + 
+    geom_errorbar(aes(ymin=norm5-se, ymax=norm5+se), width=.1) +
+    geom_line() +
+    geom_point()
+
+kruskal.test(norm3 ~ experience, data = frame)
+pairwise.wilcox.test(frame$norm3, frame$experience,
+                 p.adjust.method = "BH")
+tgc <- summarySE(frame, measurevar="norm3", groupvars="experience")
+p3 <- ggplot(tgc, aes(x=experience, y=norm3)) + 
+    geom_errorbar(aes(ymin=norm3-se, ymax=norm3+se), width=.1) +
+    geom_line() +
+    geom_point()
+
+####5'UTR
+
+#make grouped boxplots
+plot5 <- ggplot(frame, aes(factor(experience,levels=c('Rdm','N','U+','C+')), norm5, fill=factor(experience,levels=c('Rdm','N','U+','C+')))) +
+  geom_boxplot()+ scale_fill_manual(values=c("#a9a9a9","#3a52a3","#6cbe45","#f26724"))+theme_classic()+ylab("Normalized 5' UTR Length")+xlab("Experience")+theme(axis.title.x=element_text(color='black',size=17),axis.text.x=element_text(size=15,color='black'))+ylim(0,1.75)+theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'))+guides(fill=guide_legend(title="Experience:"))
+plot5
+
+#add pairwise wilx (C+ vs Rdm p=.016 (*))
+kruskal.test(norm5 ~ experience, data = frame)
+pairwise.wilcox.test(frame$norm5, frame$experience,
+                 p.adjust.method = "BH")
+
+plot5 <- plot5 + geom_segment(aes_string(x = 1,y = 1.1, xend = 4,yend = 1.1))+annotate(geom="text", x=2.5, y=1.15, label="*",color="black", size=10)
+
+#####3'UTR
+
+#make grouped boxplots
+plot3 <- ggplot(frame, aes(factor(experience,levels=c('Rdm','N','U+','C+')), norm3, fill=factor(experience,levels=c('Rdm','N','U+','C+')))) +
+  geom_boxplot()+ scale_fill_manual(values=c("#a9a9a9","#3a52a3","#6cbe45","#f26724"))+theme_classic()+ylab("Normalized 3' UTR Length")+xlab("Experience")+theme(axis.title.x=element_text(color='black',size=17),axis.text.x=element_text(size=15,color='black'))+ylim(0,1.75)+theme(axis.title.y = element_text(size=15,colour = "black"),axis.text.y=element_text(size=10,colour='black'))+guides(fill=guide_legend(title="Experience:"))
+
+#add pairwise wilx 
+kruskal.test(norm3 ~ experience, data = frame)
+pairwise.wilcox.test(frame$norm3, frame$experience,
+                 p.adjust.method = "BH")
+
+wilcox.test(frame[frame$experience=='Rdm','norm5'][[1]], frame[frame$experience=='C+','norm5'][[1]],
+                 p.adjust.method = "BH")
+
+
+
+plot3 <- plot3 + 
+#Rdm vs C+ (.0002)
+geom_segment(aes_string(x = 1,y = 1, xend = 4,yend = 1))+annotate(geom="text", x=2.5, y=1.02, label="***",color="black", size=10)+
+#Rdm vs U+ (.0000002)
+geom_segment(aes_string(x = 1,y = 1.2, xend = 3,yend = 1.2))+annotate(geom="text", x=2, y=1.22, label="****",color="black", size=10)+
+#Rdm vs N (.042)
+geom_segment(aes_string(x = 1,y = 1.4, xend = 2,yend = 1.4))+annotate(geom="text", x=1.5, y=1.42, label="*",color="black", size=10)
+
+
+plot3
+```

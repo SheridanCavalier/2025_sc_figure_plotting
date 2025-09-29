@@ -1,0 +1,490 @@
+#Plotting for Figure 4
+#Load libraries
+```{r}
+library(devtools)
+library(CSCORE)
+library(Seurat)
+library(SeuratObject)
+library(dplyr)
+library(tibble)
+library(stringr)
+library(ggplot2)
+library(SummarizedExperiment)
+library(dplyr)
+library(tibble)
+library(readr)
+library(DESeq2)
+library(ggpubr)
+```
+
+#Threshold CA1 engram cells by normalized Fos expression
+```{r}
+###Import and scale/depth normalize count data
+#load CA1 gene count matrix
+options(Seurat.object.assay.version = "v3")
+counts_tx <- readRDS(file='/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/genes_scaled_cond_nobatch.rds')
+
+combined <- CreateSeuratObject(counts=counts(counts_tx,normalized=FALSE), meta.data=data.frame(colData(counts_tx)))
+
+scalef <- mean(combined@meta.data[["nCount_RNA"]])
+combined <- NormalizeData(combined, normalization.method = "LogNormalize", scale.factor=scalef)
+
+#Remove  that have counts of 0 across all cells
+counts <- GetAssayData(object = combined, slot = "data")
+keep <- Matrix::rowSums(counts) > 0
+filtered_counts <- counts[keep, ]
+combined <- CreateSeuratObject(filtered_counts, meta.data = combined@meta.data)
+
+###Cluster cells by experience-variable genes
+sig_genes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_genes.tsv')
+colnames(sig_genes) <- c('Gene_ID','Gene','Experience','Celltype','Q')
+
+#run PCA wih respect to experience variable features
+VariableFeatures(object = combined) <- unique(sig_genes[sig_genes$Celltype=='CA1','Gene'][[1]])
+combined <- ScaleData(combined)
+combined <- RunPCA(combined, features = unique(sig_genes[sig_genes$Celltype=='CA1','Gene'][[1]]), approx=FALSE)
+
+#Cluster with top 30 PCs
+combined <- FindNeighbors(combined, dims = 1:30)
+combined <- FindClusters(combined, resolution = 0.6)
+combined <- RunTSNE(combined, dims=1:30,check_duplicates = FALSE)
+```
+
+#Overlaid Fos distributions by experience w/ z=.5 engram thresh
+```{r}
+#get counts matrix
+counts_mat <- data.frame(combined@assays[["RNA"]]@counts)
+
+#subset to Fos
+counts_mat <- counts_mat['Fos',]
+
+#build dataframe for plotting
+count <- vector()
+condition <- vector()
+for (cell in colnames(counts_mat)){
+  #if the cell is unconditioned:
+  if (grepl('UC',cell)==TRUE){
+    count <- append(count,counts_mat[,cell])
+    condition <- append(condition, 'Unconditioned')
+  }
+  #if the cell is conditioned:
+  if (grepl('FC',cell)==TRUE){
+    count <- append(count,counts_mat[,cell])
+    condition <- append(condition, 'Conditioned')
+  }
+  #if the cell is naive:
+    if (grepl('NC',cell)==TRUE){
+    count <- append(count,counts_mat[,cell])
+    condition <- append(condition, 'Naive')
+  }
+}
+
+plot_df <- data.frame(count,condition)
+
+
+#put vert lines at z=
+sd <- sd(plot_df$count)
+avg <- mean(plot_df$count)
+
+z1 <- avg+sd
+z2 <- avg+(2*sd)
+z3 <- avg+(3*sd)
+
+#mu unicode U+03BC for labeling vlines
+#z=.5 gives %21 C+ CA1 cells (that is a priori expected to be ~25%)
+zpoint5 <- z1/2
+engram <- vector()
+for (cell in colnames(combined)){
+  if (combined@assays[["RNA"]]@counts['Fos',cell]>zpoint5){engram <- append(engram,cell)}
+}
+
+#save list of CA1 engram cells
+#saveRDS(engram,'/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/engram_list.rds')
+
+#make inset bar chart of %age of CA1 cells in each experience that are recruited to the engram
+title <- expression(paste("Normalized ", italic("Fos"), " Expression per Cell"))
+
+plot <- ggplot(plot_df,aes(x=count, fill=factor(condition,levels=c('Conditioned','Unconditioned','Naive')))) + geom_density(alpha=0.25)+geom_vline(xintercept=avg, linetype="dashed", color = "#a9a9a9")+geom_vline(xintercept=zpoint5, linetype="solid", color = "black")+theme_bw()+guides(fill=guide_legend(title="Experience:"),size="none")+theme(axis.text.x = element_text(colour = "black",size=15))+theme(axis.text.y = element_text(colour = "black",size=15),axis.title.y = element_text(colour = "black",size=15),axis.title.x = element_text(colour = "black",size=15))+geom_text(aes(x = avg, y = 3.5, label = '\u03bc',size=15), hjust=-2, color = "#a9a9a9")+geom_text(aes(x = z2, y = 3.5, label = '> z=.5  "engram"',size=15), hjust=3, color = "black")+xlab(title)+ylab("density")
+
+
+values <- c(length(engram[grepl('FC',engram)]),length(engram[grepl('UC',engram)]),length(engram[grepl('NC',engram)]))
+totals <- c(length(counts_mat[,grepl('FC',colnames(counts_mat))]),length(counts_mat[,grepl('UC',colnames(counts_mat))]),length(counts_mat[,grepl('NC',colnames(counts_mat))]))
+group <- c('C+','U+','N')
+
+df <- data.frame(values,totals,group)
+df$perc <- (df$values/df$totals)*100
+
+bar <- ggplot(df, aes(x = factor(group,levels=c('C+','U+','N')), y=perc,fill=factor(group,levels=c('C+','U+','N')))) + 
+    geom_bar(position="dodge", stat="identity",color="black",width=.75)+ scale_fill_manual(values = c("#F26724", "#6CBE45","#010cfa"))+theme_bw()+guides(fill=guide_legend(title="Experience:"))+theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank(),axis.title.x=element_blank())+ylab("% CA1 Cells in Engram")+theme(axis.text.y = element_text(colour = "black",size=10),axis.text.x = element_text(colour = "black",size=10))
+
+
+bar <- bar + theme(legend.position = "none")
+
+library(cowplot)
+big_plot <-
+  ggdraw()+
+  draw_plot(plot) +
+  draw_plot(bar, x = 0.5, y = .25, width = .3, height = .7)
+big_plot
+```
+
+#Fos, engram, and experience tSNEs
+```{r}
+cells <- list("Engram" = engram)
+#Fos expression
+feat_plot <- (FeaturePlot(combined, features = c("Fos"),cols=c('#d3d3d3','red')))
+#Engram status
+engram_plot <- DimPlot(combined, reduction = "tsne", shuffle=TRUE,cells.highlight=cells,cols.highlight=c('red'),cols=c('#d3d3d3'))
+#Experience
+cond_plot <- DimPlot(combined, reduction = "tsne", shuffle=TRUE,group.by='condition',cols=c("#F26724", "#6CBE45","#010cfa"),order=c('Naive','Unconditioned','Conditioned'))
+```
+
+###Engram-variable gene analysis
+```{r}
+###DESeq2 analysis of engram variable gene expression
+#fetch engram cells we just defined
+engram_cells <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/engram_list.rds')
+
+#get CA1 gene count matrix
+dds1 <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/genes_scaled_cond_nobatch.rds')
+
+#add meta column to distinguish engram cells
+dds1$engram <- 'no'
+colData(dds1)[engram_cells,'engram'] <- 'yes'
+
+#DESeq2 LRT
+dds1 <- DESeqDataSet(dds1, design = ~ sex+batch+engram)
+dds1 <- DESeq(dds1,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#Results
+dds_res <- results(dds1, contrast=c('engram','yes','no')) %>%data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble() 
+```
+
+#CA1 engram vs nonengram volcano
+```{r}
+#get engram-variable gene results
+dds_res <- results(dds1, contrast=c('engram','yes','no')) %>%data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble() %>% filter(padj <= 1)
+
+#make dataframe of gene, log2FC of engram vs non, pval
+genes <- vector()
+log2fc <- vector()
+qval <-vector()
+
+for (gene in dds_res$gene){
+  genes <- append(genes,gene)
+  qval <- append(qval,dds_res[dds_res$gene==gene,'padj'][[1]])
+  log2fc <- append(log2fc,dds_res[dds_res$gene==gene,'log2FoldChange'][[1]])
+}
+plot_df <- data.frame(genes,qval,log2fc)
+
+#label top sig X genes by log2FC and pval 
+df1 <- plot_df%>% filter(qval < .05)
+up <- c(head(df1[order(df1$log2fc,decreasing=TRUE),'genes'],5))
+down <- head(df1[order(df1$log2fc,decreasing=FALSE),'genes'],5)
+
+#qvals
+ups <- df1[df1$log2fc>.25,]
+p_ups <- head(ups[order(ups$qval,decreasing=FALSE),'genes'],5)
+downs <- df1[df1$log2fc<(-.25),]
+p_downs <- head(downs[order(downs$qval,decreasing=FALSE),'genes'],5)
+
+up <- c(up,p_ups)
+down <- c(down,p_downs)
+dds_res <- plot_df
+
+#add size and color metacolumns
+dds_res$color <- 'ns'
+ups <- df1[df1$log2fc>.25,'genes']
+downs <- df1[df1$log2fc<(-.25),'genes']
+dds_res[dds_res$genes%in%ups,'color'] <- 'engram'
+dds_res[dds_res$genes%in%downs,'color'] <- 'non-engram'
+dds_res$size <- 'small'
+dds_res[dds_res$genes%in%ups,'size'] <- 'large'
+dds_res[dds_res$genes%in%downs,'size'] <- 'large'
+
+#add labels
+labels <- c(up,down)
+dds_res[dds_res$genes%in%labels,'size'] <- 'xlarge'
+
+#red #d32027
+#blue #2b3084
+
+colors =c('#d32027','#2b3084','#a9a9a9')
+pcutoff=-log10(.05)
+fcutoff=.25
+
+p <- ggplot(data=dds_res,aes(x=log2fc,y=-log10(qval)))+ theme_classic()+labs(x = "Log2FC", y = bquote(~-Log[10]~ 'q-value'))+
+geom_point(aes_string(color =factor(dds_res$color,levels=c("engram","non-engram","ns")),size=factor(dds_res$size,levels=c("small","large","xlarge"))),alpha=.8,shape=16)+scale_color_manual(name="",values = as.character(colors))+scale_size_manual(values= c(1.5,2,2.5))+guides(size=FALSE, color=guide_legend(title="Upregulated in:"))+geom_hline(yintercept=pcutoff, linetype="dashed", color = "black", linewidth=.5)+geom_vline(xintercept=fcutoff, linetype="dashed", color = "black", linewidth=.5)+geom_vline(xintercept=-fcutoff, linetype="dashed", color = "black", linewidth=.5)+theme(axis.text.x = element_text(colour = "black",size=10))+theme(axis.text.y = element_text(colour = "black",size=10))
+
+
+#x and y basically are log2 and log10q and then x and y end can be a percentage based distance for label arrows
+annotation_df <- dds_res
+annotation_df <- annotation_df[annotation_df$genes%in%intersect(labels,dds_res$genes),]
+
+annotation_df$qval<- -log10(annotation_df$qval)
+annotation_df$yend <- annotation_df$qval+5
+annotation_df$ylabels <- annotation_df$qval+5
+xend <- vector()
+for (item in annotation_df$genes){
+  if (annotation_df[annotation_df$genes==item,'log2fc']>0){xend <- append(xend,annotation_df[annotation_df$genes==item,'log2fc']+1)}
+    if (annotation_df[annotation_df$genes==item,'log2fc']<0){xend <- append(xend,annotation_df[annotation_df$genes==item,'log2fc']-1)}
+}
+annotation_df$xend <- xend
+
+library(ggbreak)
+p <- p + geom_segment(data = annotation_df,aes_string(x = "log2fc",y = "qval",xend = "xend",yend = "yend"))+ #arrow = arrow(length = unit(0, "mm"))
+geom_text(data = annotation_df,aes_string(x = "xend", y = "ylabels", label = "genes"),hjust = "outward",vjust = "outward",color = "black",size = 5,fontface = "italic")+scale_x_break(c(2.5, 20))+geom_point(data = annotation_df,aes_string(x = "log2fc", y = "qval"),shape = 1,color = "black",size = 2.75)+ggtitle(label = "CA1",
+              subtitle = "Non-engram vs Engram")+theme(
+plot.title = element_text(size=20, face="bold", hjust = -.05),plot.subtitle = element_text(size=14, face="bold", hjust = -.05)) +xlim(-2.5,23)
+volc <- p
+volc
+```
+
+#CA1 gene radial expression plot colored by engram LOG2
+```{r}
+### Get gene expression, convert average counts per experience to polar coords
+#load gene counts
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/genes_scaled_cond_nobatch.rds')
+
+#get average normalized counts per cell per condition
+norm_counts <- sapply( levels(dds$condition), function(lvl) rowMeans(counts(dds,normalized=TRUE)[,dds$condition == lvl, drop=F]))
+#scale so they fit on plot nicely
+norm_counts <- log2(norm_counts+1)
+
+#Functions for cartestion/polar schtuff
+#R takes radians
+rad2deg <- function(rad) {(rad * 180) / (pi)}
+deg2rad <- function(deg) {(deg * pi) / (180)}
+
+#conversion from polar to cart so we can sum them
+cart <- function(r,t){
+  x= r*cos(deg2rad(t))
+  y=r*sin(deg2rad(t))
+  coords <- c(x,y)
+  return(coords)
+}
+
+#conversion from cartesian back to polar with quadrant awareness (I want the final r and theta in the dataframe too)
+polar <- function(x,y){
+  r= sqrt(x^2+y^2) 
+  #rules
+  ifelse(x>0,t<-atan(y/x),t)
+  ifelse(x<0,t<-atan(y/x)+pi,t)
+  ifelse(x==0 & y>0, t <- pi/2,t)
+  ifelse(x==0 & y<0,t=-pi/2,t)
+  coords <- c(r,t)
+  return(coords)
+}
+
+
+ this <- function(vector){ #vector has the r values of C,N,U in that order
+  #again angles are C=0,N=120,U=240 (just a circle divided into thirds)
+  #convert to cartesian to sum-- actually i think we can leave these in cartesian for plotting
+  c=cart(vector[1],0)
+  n=cart(vector[2],120)
+  u=cart(vector[3],240)
+  all=c+n+u
+  return(all)
+ }
+ 
+#Make dataframe of r,theta,x,y:
+#describe each gene's average expression per experience with three polar coordinates (C = 0deg, U = 240, N=120)
+#sum them into one final (r,theta) (convert that to x,y for easy ggplot)
+#poot lovato
+poot <- norm_counts[rownames(counts(dds)[rowSums(counts(dds,normalized=TRUE))>0,]),]
+x <- vector()
+y <- vector()
+r <- vector()
+t <- vector()
+
+for (tx in rownames(poot)){
+  a=poot[tx,'Conditioned']
+  b=poot[tx,'Naive']
+  c=poot[tx,'Unconditioned']
+  input <- c(a,b,c)
+  xy <- this(input)
+  x <- append(x,xy[1])
+  y <- append(y,xy[2])
+  rt <- polar(xy[1],xy[2])
+  r <- append(r,rt[1])
+  t <- append(t,rt[2])
+}
+
+df2 <- data.frame(x,y,r,t)
+colnames(df2)=c('x','y','r','t')
+rownames(df2)=rownames(poot)
+df2$deg <- rad2deg(df2$t)
+df2$deg <- df2$deg%%360
+
+#Classify genes by engram vs nonengram log2fc
+#get sigs
+dds_res <- results(dds1, contrast=c('engram','yes','no')) %>%data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble() %>% filter(padj <= 1)
+
+#make dataframe of gene, log2FC of engram vs non, pval
+genes <- vector()
+log2fc <- vector()
+qval <-vector()
+
+for (gene in dds_res$gene){
+  genes <- append(genes,gene)
+  qval <- append(qval,dds_res[dds_res$gene==gene,'padj'][[1]])
+  log2fc <- append(log2fc,dds_res[dds_res$gene==gene,'log2FoldChange'][[1]])
+}
+plot_df <- data.frame(genes,qval,log2fc)
+
+#label top sig X genes by log2FC and pval 
+df1 <- plot_df%>% filter(qval < .05)
+up <- c(head(df1[order(df1$log2fc,decreasing=TRUE),'genes'],5))
+down <- head(df1[order(df1$log2fc,decreasing=FALSE),'genes'],5)
+
+#qvals
+ups <- df1[df1$log2fc>.25,]
+p_ups <- head(ups[order(ups$qval,decreasing=FALSE),'genes'],5)
+downs <- df1[df1$log2fc<(-.25),]
+p_downs <- head(downs[order(downs$qval,decreasing=FALSE),'genes'],5)
+
+up <- ups
+down <- downs
+
+#Set up plot
+#labels
+labels <- c('Fos','Junb','Egr4','Plp1')
+#radial circles (width=1.5 centered on 0, .25 increment steps)  
+circ_rads<-seq(-.75,.75,.25)
+
+#make data frame for geom path axes
+a <- vector()
+b <- vector()
+
+#get sig and nonsig genes from DESeq obj
+sig <- dds_res%>%filter(padj<.05) 
+sig_genes <- sig$gene
+
+#add log2fc info, we will color by this
+log2fc <- vector()
+for (gene in rownames(df2)){
+  #categorize nonsig genes as one group
+  if (!gene%in%sig_genes){log2fc <- append(log2fc,'ns')}
+  #categorize sig genes by log2fc
+  if (gene%in%sig_genes){
+    lfc <- dds_res[dds_res$gene==gene,'log2FoldChange'][[1]]
+    if (lfc >0 & lfc < .25){log2fc <- append(log2fc,'> 0')}
+    if (lfc >.25 & lfc < .5){log2fc <- append(log2fc,'> .25')}
+    if (lfc >.5 & lfc < 1){log2fc <- append(log2fc,'> .5')}
+    if (lfc >1){log2fc <- append(log2fc,'> 1')}
+    #now for neg log2fc vals
+    if (lfc <0 & lfc > (-.25)){log2fc <- append(log2fc,'< 0')}
+    if (lfc < (-.25) & lfc > (-.5)){log2fc <- append(log2fc,'< -.25')}
+    if (lfc <(-.5) & lfc > (-1)){log2fc <- append(log2fc,'< -.5')}
+    if (lfc < -(1)){log2fc <- append(log2fc,'< -1')}
+  }
+}
+
+df2$log2fc <- log2fc   
+
+#add cols for point color and size
+df2$order <- 1
+df2$sizes <- 'small'
+
+df2[sig_genes,'sizes'] <- 'large'
+df2[sig_genes,'order'] <- 2
+
+df2[labels,'sizes'] <- 'xlarge'
+df2[labels,'order'] <- 3
+
+df2 <- df2[order(df2$order), ]
+
+
+
+a<-c(0,0)
+c_axis <- data.frame(rbind(a,this(c(.75,0,0))))
+u_axis <- data.frame(rbind(a,this(c(0,0,.75))))
+n_axis <- data.frame(rbind(a,this(c(0,.75,0))))
+
+cn_axis <- data.frame(rbind(a,this(c(.75,.75,0))))
+cu_axis <- data.frame(rbind(a,this(c(.75,0,.75))))
+un_axis <- data.frame(rbind(a,this(c(0,.75,.75))))
+
+#Color scheme
+label_order <- c('> 1','> .5','> .25','> 0','< 0','< -.25','< -.5','< -1','ns')
+colors <- c('#d32027','#db6148','#e0795f','#e69279','#c2bfd9','#8b86b7','#615e9e','#2b3084','#a9a9a9')
+
+###Plot
+p <- ggplot(data=df2,aes(x=x,y=y))+
+#aesthetics
+xlim(-1,1)+ylim(-1,1)+labs(x = "", y = "")+lapply(circ_rads,FUN=function(x)annotation_custom(circleGrob(gp=gpar(fill="transparent",col="#a9a9a9")),-x,x,-x,x))+ coord_fixed(ratio = 1)+geom_path(data = c_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = u_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = n_axis,aes_string(x = "X1", y = "X2"), size=1, color="black")+geom_path(data = cu_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+geom_path(data = cn_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+geom_path(data = un_axis,aes_string(x = "X1", y = "X2"), size=.75, color="#a9a9a9")+ theme(panel.background = element_blank(),axis.line=element_blank(),axis.text.x=element_blank(),axis.text.y=element_blank(),axis.ticks=element_blank(),axis.title.x=element_blank(),axis.title.y=element_blank())+
+#points
+geom_point(aes_string(color =factor(df2$log2fc,levels=label_order),size=factor(df2$sizes,levels=c('small','large','xlarge'))), shape = 16)+scale_color_manual(name="",values = as.character(colors))+scale_size_manual(values= c(.5,1.5,2))+guides(size=FALSE, color=guide_legend(title="Engram Log2FC:"))+
+#Axis labels and center hatchmark
+annotate(geom = "text", x = .9,y = 0,label = "C+",color = "black", size =7)+
+annotate(geom = "text", x = -.4,y = -.75,label = "U+",color = "black", size =7)+
+annotate(geom = "text", x = -.45,y = .75,label = "N",color = "black", size =7)+
+geom_point(x=0,y=0,size = 3,alpha = 1, color = "black",shape = 3)+
+ggtitle("CA1")+theme(
+plot.title = element_text(size=25, face="bold",vjust = -6,hjust = .1))  #+theme(legend.position = "none")
+
+#subset dataframe
+annotation_df <- df2
+annotation_df <- annotation_df[intersect(labels,rownames(df2)),]
+annotation_df$xend <- annotation_df$x*2.2
+annotation_df$yend <- annotation_df$y*2.2
+annotation_df$label <- labels
+
+p <- p + geom_segment(data = annotation_df,aes_string(x = "x",y = "y",xend = "xend",yend = "yend"))+ #arrow = arrow(length = unit(0, "mm"))
+geom_text(data = annotation_df,aes_string(x = "xend", y = "yend", label = "label"),hjust = "outward",vjust = "outward",color = "black",size = 4.5,fontface = "italic")+geom_point(data = annotation_df,aes_string(x = "x", y = "y"),shape = 1,color = "black",size = 3)
+
+rad_plot <- p
+```
+
+#CA1 gene correlation matrix
+```{r}
+###Look at within-cell expression correlation of engram-variable genes
+#get engram var genes (up and down)
+engram_genes <- c(ups,downs)
+
+#need counts mat from dds object; flip the data frame so gene names are cols
+counts_mat <- data.frame(t(counts(dds1,normalized=TRUE)))
+colnames(counts_mat) <- rownames(counts(dds1,normalized=TRUE))
+
+#initialize correlation dataframe
+corr_df <- data.frame(array(1,length(engram_genes)))
+#make corr dataframe between gene lists
+for (gene in engram_genes){
+  corr <- vector()
+  for (g in engram_genes){
+    corr <- append(corr,cor(counts_mat[,gene],counts_mat[,g],method='spearman'))
+  }
+  corr_df <- cbind(corr_df,as.numeric(corr))
+  
+}
+corr_df <- corr_df[,-1]
+
+
+rownames(corr_df)<- engram_genes
+colnames(corr_df)<- engram_genes
+
+
+#make heatmap
+#order matrix based on correlation values with Fos
+corr_df <- corr_df[order(corr_df$Fos,decreasing=TRUE),order(corr_df$Fos,decreasing=TRUE)]
+
+#make little heatmap with Fos and the top 10 pos and neg corr genes
+genes <- c(rownames(head(corr_df,n=11)),'Plp1',rownames(tail(corr_df,n=10)))
+sub_df <- corr_df[genes,genes]
+
+#plot
+library(dendextend)
+library(ComplexHeatmap)
+library(circlize)
+#data <- t(scale(t(corr_df)))
+
+col_fun = colorRamp2(c(-1,0, 1), c('#2b3084','white','#d32027')) #colors =c('#d32027','#2b3084','#a9a9a9')
+corr_plot <- Heatmap(as.matrix(sub_df),col=col_fun,cluster_rows = FALSE,cluster_columns= FALSE,rect_gp = gpar(col = "white", lwd = 2),row_names_gp = gpar(fontface = "italic"),column_names_gp = gpar(fontface = "italic"),column_names_side = "bottom",row_names_side = "left",row_title_rot=45,name = "Spearman", column_title = "Gene Coexpression in CA1 Cells")
+corr_plot
+```

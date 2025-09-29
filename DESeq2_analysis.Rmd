@@ -1,0 +1,2558 @@
+#Deseq2 analysis for experience variable genes and isoforms
+#Load libraries
+```{r}
+library(cowplot)
+library(dplyr)
+library(magrittr)
+library(Matrix)
+library(purrr)
+library(reshape2)
+library(S4Vectors)
+library(tibble)
+library(png)
+library(DESeq2)
+library(RColorBrewer)
+library(dplyr)
+library(tibble)
+library(stringr)
+library(circlize)
+library(readr)
+library(enrichR)
+library(lme4)
+library(lmerTest)
+library(philentropy)
+library(ggplot2)
+library(circlize)
+```
+
+##Import and add ID columns 
+```{r}
+sig_genes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_genes.tsv')
+sig_isos <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+```
+
+#Import annotations
+```{r}
+gene_annotes <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/programs/2023_sc_iso_paper_scripts/transcript_counting/gene_annotes.tsv')
+
+#clean up and add missing lncRNA etc
+gene_annotes <- gene_annotes[,1:2]
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000095041','AC149090.1'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000119584','Rn18s'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000079884','Gm10698'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000039530','TUSC3'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000097789','Gm2115'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000062078','Qk'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000056895','H2bu2'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000020255','D10Wsu102e'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000045886','Gm9803'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000044465','Fam160a2'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000041141','Pnmal1'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000070802','Pnmal2'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000038174','Fam126b'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000037270','4932438A13Rik'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000031242','2610002M06Rik'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000027309','4930402H24Rik'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000024571','Gm16286'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000038388','Mpp6'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000034858','Fam214a'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000056836','Gm6851'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000108348','Gm42372'))
+gene_annotes <- rbind(gene_annotes,c('ENSMUSG00000028995','Fam126a'))
+
+annotes <- read_tsv('/atium/Data/projects/sheridansinglecell/ref_files/gencodevM32_annotes.tsv')
+sorted <- annotes[order(annotes$Gene),]
+```
+
+#Convert "small log2" to "Log2 < .25" and add IDs
+```{r}
+sig_genes[sig_genes$Experience=='small log2', 'Experience'] <- 'Log2 < .25'
+sig_isos[sig_isos$Experience=='small log2', 'Experience'] <- 'Log2 < .25'
+
+#add gene IDs
+Bean <- vector()
+for (gene in sig_genes$Gene){
+  id <-gene_annotes[gene_annotes$Gene_Name==gene,'Gene_ID'][[1]][1]
+  Bean <- append(Bean,id)}
+
+sig_genes$Gene_ID <- Bean
+
+Gene_ID <- sig_genes$Gene_ID
+Gene_Name <- sig_genes$Gene
+Cell_type <- sig_genes$Celltype
+Q_val <- sig_genes$Qval
+Experience <- sig_genes$Experience
+
+#reorganize and save for export as xlsx
+exp_var_genes <- data.frame(Gene_ID,Gene_Name,Experience,Cell_type,Q_val)
+#write_tsv(exp_var_genes,'/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_genes.tsv')
+###############################################
+
+#add tx names and gene IDs
+tx_names <- vector()
+for (tx in sig_isos$Transcript){
+  id <-sorted[sorted$Transcript==tx,'Transcript_Name'][[1]][1]
+  tx_names <- append(tx_names,id)}
+
+sig_isos$Transcript_Name <- tx_names
+
+#add gene IDs
+Bean <- vector()
+for (gene in sig_isos$Gene){
+  id <-gene_annotes[gene_annotes$Gene_Name==gene,'Gene_ID'][[1]][1]
+  Bean <- append(Bean,id)}
+
+sig_isos$Gene_ID <- Bean
+
+Gene_ID <- sig_isos$Gene_ID
+Gene_Name <- sig_isos$Gene
+Cell_type <- sig_isos$Celltype
+Q_val <- sig_isos$Qval
+Experience <- sig_isos$Experience
+Transcript_ID <- sig_isos$Transcript_Name
+Transcript_Name <- sig_isos$Transcript
+
+#reorganize and save for export as xlsx
+exp_var_isos <- data.frame(Transcript_ID,Transcript_Name,Experience,Cell_type,Q_val,Gene_ID,Gene_Name)
+#write_tsv(exp_var_isos,'/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+```
+
+
+#Make big dataframe of sig transcripts, condition, and cell type
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/tx_scaled_cond_nobatch.rds')
+type <- append(type,'CA1')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .1
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("CA1",length(sig_res$gene))
+df1 <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df1)<-c('Transcript','Experience','Celltype','Qval')
+
+#% of cell type genome that is experience responsive
+
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA2/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("CA2",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA3/tx_se_gencode_LRT.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("CA3",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Astrocyte/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Astrocyte",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_1/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Dentate_1",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_2/tx_se_gencode_LRT.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Dentate_2",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_3/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Dentate_3",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Endothelial/tx_se_gencode_LRT.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Endothelial",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Microglia_1/tx_se_gencode_LRT.rds')
+
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Microglia",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Neuroblast/tx_se_gencode_LRT.rds')
+
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Neuroblast",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Olig_1/tx_se_gencode_LRT.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Olig_1",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Olig_2/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch) 
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Olig_2",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Inhibitory/tx_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch) 
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Inhibitory",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+
+
+
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/OPC/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch) 
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("OPC",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Pericyte/tx_se_gencode_LRT.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Pericyte",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Progenitor/tx_se_gencode_LRT.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Progenitor",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Transcript','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+Gene <- vector()
+for (tx in df1$Transcript){
+  if (tx%in%sorted$Transcript){Gene <- append(Gene,sorted[sorted$Transcript==tx,'Gene'][[1]])}
+  else{Gene <- append(Gene,'Noname')}}
+df1 <- cbind(df1,Gene)
+
+#write_tsv(df1,'/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms.tsv')
+
+df1 <- read_tsv('/atium/Data/projects/sheridansinglecell/R2C2/Data/experience_sig_isoforms_p25.tsv')
+```
+
+
+################
+
+
+#Make big dataframe of sig genes and the condition they are upreg in and what cell type; 
+#so we can start getting ideas about function
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA1/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("CA1",length(sig_res$gene))
+df1 <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df1)<-c('Gene','Experience','Celltype','Qval')
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA2/genes_scaled_cond_nobatch.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("CA2",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/CA3/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("CA3",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Astrocyte/genes_scaled_cond_nobatch.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Astrocyte",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_1/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Dentate_1",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_2/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Dentate_2",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Dentate_3/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Dentate_3",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Endothelial/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Endothelial",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Inhibitory/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Inhibitory",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Microglia_1/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Microglia",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Neuroblast/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Neuroblast",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Olig_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Olig",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/OPC/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("OPC",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Pericyte/genes_scaled_cond_nobatch.rds')
+
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Pericyte",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+
+```{r}
+dds <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/Progenitor/genes_scaled_cond_nobatch.rds')
+
+tx_dds <- DESeqDataSet(dds, design = ~ sex+batch+condition)
+dds <- DESeq(tx_dds,fitType = "local",useT=TRUE,minmu=1e-6,minReplicatesForReplace=Inf,test="LRT",reduced=~sex+batch)
+
+#top sigs
+sig_res <- results(dds) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05)
+
+#Get results contrast for gene coloring in ternary with log2 > .25
+dds_res <- results(dds,contrast=c('condition','Conditioned','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Conditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+cond_up <- append(cond_up, dds_res$gene)
+cond_up <- unique(cond_up)
+
+
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Unconditioned','Naive')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+uncond_up <- append(uncond_up, dds_res$gene)
+uncond_up <- unique(uncond_up)
+
+dds_res <- results(dds,contrast=c('condition','Naive','Conditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- dds_res$gene
+dds_res <- results(dds,contrast=c('condition','Naive','Unconditioned')) %>%
+              data.frame() %>%
+              rownames_to_column(var="gene") %>% 
+              as_tibble()%>% filter(padj < .05) %>% filter(log2FoldChange > .25)
+naive_up <- append(naive_up, dds_res$gene)
+naive_up <- unique(naive_up)
+
+#Populate polar object with the right groupings and cutoffs
+c <- setdiff(cond_up,c(uncond_up,naive_up))
+u <- setdiff(uncond_up,c(cond_up,naive_up))
+n <- setdiff(naive_up,c(cond_up,uncond_up))
+
+cu <- intersect(cond_up,uncond_up)
+cn <- intersect(cond_up,naive_up)
+un <- intersect(uncond_up,naive_up)
+
+mega <- c(n,u,c,cu,cn,un)
+
+cond <- vector()
+for (g in sig_res$gene){
+  if (g%in%cu){cond <- append(cond,'C+U+')}
+  if (g%in%cn){cond <- append(cond,'C+N')}
+  if (g%in%un){cond <- append(cond,'U+N')}
+  if (g%in%u){cond <- append(cond,'U+')}
+  if (g%in%n){cond <- append(cond,'N')}
+  if (g%in%c){cond <- append(cond,'C+')}
+  if (g%in%mega==FALSE){cond<- append(cond,'small log2')}
+}
+type <- rep("Progenitor",length(sig_res$gene))
+df <- data_frame(sig_res$gene,cond,type,sig_res$padj)
+colnames(df)<-c('Gene','Experience','Celltype','Qval')
+df1 <- rbind(df1,df)
+```
+

@@ -1,0 +1,297 @@
+#Plotting for Figure 1
+
+#Load libraries 
+```{r}
+library(Seurat)
+library(ggplot2)
+library(gplots)
+library(ComplexHeatmap)
+library(circlize)
+```
+
+#Illumina vs ONT tSNEs
+```{r}
+###Generate filtered tSNES from ONT and Illumina gene count data
+
+#Import gene count data (matrix.mtx.gz, features.tsv.gz, barcodes.tsv.gz)
+
+#Illumina MiSeq- files from cellranger outs (filtered feature bc matrix)
+ill_dir="/atium/Data/projects/sheridansinglecell/2109_Illumina_NC1/filtered_feature_bc_matrix/"
+ill.data <-Read10X(data.dir = ill_dir)
+illumina <- CreateSeuratObject(counts = ill.data, project = "illumina")
+
+#ONT-files from custom pipeline
+ont_dir="/atium/Data/projects/sheridansinglecell/R2C2/NC1/Seurat_Input/"
+ont.data <-Read10X(data.dir = ont_dir)
+ont <- CreateSeuratObject(counts = ont.data, project = "ont")
+
+
+#Apply cell inclusion criteria (nCount_RNA > 700, percent.mt < 20, .8 > GenesPerUMI > .4)
+
+#illumina
+illumina[["percent.mt"]] <- PercentageFeatureSet(illumina, pattern = "mt-")
+illumina$GenesPerUMI <- illumina$nFeature_RNA / illumina$nCount_RNA
+
+ill.metadata <- illumina@meta.data
+illumina <- subset(illumina, subset = nCount_RNA > 700 & percent.mt < 20 & GenesPerUMI > .4 & GenesPerUMI < .8)
+
+#ont
+ont[["percent.mt"]] <- PercentageFeatureSet(ont, pattern = "mt-")
+ont$GenesPerUMI <- ont$nFeature_RNA / ont$nCount_RNA
+
+ont.metadata <- ont@meta.data
+ont <- subset(ont, subset = nCount_RNA > 700 & percent.mt < 20 & GenesPerUMI > .4 & GenesPerUMI < .8)
+
+#Perform gene-level filtering 
+
+#illumina
+ill.counts <- GetAssayData(object = illumina, slot = "counts")
+nonzero <- ill.counts > 0
+keep_genes <- Matrix::rowSums(nonzero) >= 10
+filtered_counts <- ill.counts[keep_genes, ]
+illumina <- CreateSeuratObject(filtered_counts, meta.data = illumina@meta.data)
+
+#ont
+ont.counts <- GetAssayData(object = ont, slot = "counts")
+nonzero <- ont.counts > 0
+keep_genes <- Matrix::rowSums(nonzero) >= 10
+filtered_counts <- ont.counts[keep_genes, ]
+ont <- CreateSeuratObject(filtered_counts, meta.data = ont@meta.data)
+
+#Normalize gene counts and use dispersion estimates to calculate most variable features
+#illumina
+illumina <- NormalizeData(illumina)
+illumina <- FindVariableFeatures(illumina, selection.method ="mean.var.plot",  mean.cutoff = c(0.0125, 3),dispersion.cutoff = c(0.5, Inf))
+
+#ont
+ont <- NormalizeData(ont)
+ont <- FindVariableFeatures(ont, selection.method ="mean.var.plot",  mean.cutoff = c(0.0125, 3),dispersion.cutoff = c(0.5, Inf))
+
+#Scale data and run PCA with respect to variable features
+
+#illumina
+all.genes <- rownames(illumina)
+illumina <- ScaleData(illumina, features = all.genes)
+illumina <- RunPCA(illumina, features = VariableFeatures(object = illumina))
+
+#ont
+all.genes <- rownames(ont)
+ont <- ScaleData(ont, features = all.genes)
+ont <- RunPCA(ont, features = VariableFeatures(object = ont))
+
+#Cluster with top 30 PCs and represent with tSNE
+
+#illumina
+illumina <- FindNeighbors(illumina, dims = 1:30)
+illumina <- FindClusters(illumina, resolution = 0.6)
+illumina <- RunTSNE(illumina, dims=1:30)
+#saveRDS(illumina, file='/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/Fig_1/illumina_obj.rds')
+
+#ont
+ont <- FindNeighbors(ont, dims = 1:30)
+ont <- FindClusters(ont, resolution = 0.6)
+ont <- RunTSNE(ont, dims=1:30)
+#saveRDS(ont, file='/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/Fig_1/ont_obj.rds')
+
+###load pre-made objects moving forward
+illumina <- readRDS('/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/Fig_1/illumina_obj.rds')
+ont <- readRDS('/atium/Data/projects/sheridansinglecell/2025_sc_figure_plotting/Fig_1/ont_obj.rds')
+
+#metrics for figs
+#illumina
+#num cells <- length(rownames(illumina@meta.data)) (2445 cells)
+#genes/cell <- mean(illumina@meta.data$nFeature_RNA) (1512 genes)
+#UMIs/cells <- mean(illumina@meta.data$nCount_RNA) (2728 UMIs)
+
+#ONT
+#num cells <- length(rownames(ont@meta.data)) (1959 cells)
+#genes/cell <- mean(ont@meta.data$nFeature_RNA) (1640 genes)
+#UMIs/cell <- mean(ont@meta.data$nCount_RNA) (2986 UMIs)
+
+###Assign cluster ids using expression markers and plot by type
+
+#markers <- FindMarkers(object = x, ident.1 = y)
+#markers <- head(markers)
+
+intersect <- intersect(colnames(illumina),colnames(ont))
+
+#Retrieve illumina-only BCs
+ill.only <- setdiff(colnames(illumina),intersect)
+
+#Retrieve ONT-only BCs
+ont.only <- setdiff(colnames(ont),intersect)
+
+#how many of the ONT barcodes are also in the illumina set just in general
+length(intersect(colnames(ont),colnames(illumina)))/length(colnames(ont))
+
+
+#Add meta.data columns for ID and color
+illumina@meta.data$type<-"grey"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==0]<-"Dentate"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==1]<-"Astrocyte"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==2]<-"Olig"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==3]<-"Neuroblast"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==4]<-"Microglia"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==5]<-"Pyramidal"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==6]<-"Dentate"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==7]<-"Endothelial"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==8]<-"OPC"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==9]<-"Pericyte"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==10]<-"Neuroblast"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==11]<-"OPC"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==12]<-"Inhibitory"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==13]<-"Pyramidal"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==14]<-"CR"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==15]<-"Pericyte"
+illumina@meta.data$type[illumina@meta.data$seurat_clusters==16]<-"Dentate"
+illumina@meta.data$type[which(rownames(illumina@meta.data)%in%ill.only)] <- "grey"
+
+cols <- c('#64b346','#f067a6','#f3756d','#00bade','#d3d3d3','#c437af','#d98f28','#2ab45c','#aca334','#489dd7','#9d86be','#2abaa4')
+
+ill.tsne <- DimPlot(illumina,group.by='type', label=T, cols=cols, pt.size=1,shuffle=T,label.size=5,repel=T) + NoLegend() + labs(title="")+xlim(-45,45)+ylim(-45,45)
+
+#num cells per cluster
+#length(rownames(illumina@meta.data[illumina@meta.data$seurat_clusters==X,]))
+#0  574
+#1  266
+#2  265
+#3  218
+#4  189
+#5  179
+#6  164
+#7  125
+#8  104
+#9  80
+#10 76
+#11 56
+#12 53
+#13 36
+#14 24
+#15 18
+#16 18
+
+ont@meta.data$type<-"grey"
+ont@meta.data$type[ont@meta.data$seurat_clusters==0]<-"Dentate"
+ont@meta.data$type[ont@meta.data$seurat_clusters==1]<-"Neuroblast"
+ont@meta.data$type[ont@meta.data$seurat_clusters==2]<-"Olig"
+ont@meta.data$type[ont@meta.data$seurat_clusters==3]<-"Astrocyte"
+ont@meta.data$type[ont@meta.data$seurat_clusters==4]<-"Pyramidal"
+ont@meta.data$type[ont@meta.data$seurat_clusters==5]<-"Microglia"
+ont@meta.data$type[ont@meta.data$seurat_clusters==6]<-"Pericyte"
+ont@meta.data$type[ont@meta.data$seurat_clusters==7]<-"OPC"
+ont@meta.data$type[ont@meta.data$seurat_clusters==8]<-"Endothelial"
+ont@meta.data$type[ont@meta.data$seurat_clusters==9]<-"OPC"
+ont@meta.data$type[ont@meta.data$seurat_clusters==10]<-"Inhibitory"
+ont@meta.data$type[ont@meta.data$seurat_clusters==11]<-"CR"
+ont@meta.data$type[which(rownames(ont@meta.data)%in%ont.only)] <- "grey"
+
+#num cells
+#length(rownames(ont@meta.data[ont@meta.data$seurat_clusters==X,]))
+#0  608
+#1  261
+#2  250
+#3  225
+#4  147
+#5  137
+#6  77
+#7  72
+#8  71
+#9  49
+#10 39
+#11 23
+
+ont.tsne <- DimPlot(ont,group.by='type', label=T, cols=cols, pt.size=1,shuffle=T,label.size=5,repel=T)+NoLegend()+labs(title="")+xlim(-45,45)+ylim(-45,45)
+```
+
+#Correlation matrix of genes in ONT vs Illumina cell types
+```{r}
+###Get average expression of the top 1000 most var genes in ONT and Illumina cell types
+
+#restrict analysis to cells found in both
+intersect <- intersect(colnames(illumina),colnames(ont))
+
+illumina_sub <- subset(illumina, cells = intersect)
+ont_sub <- subset(ont, cells = intersect)
+
+#just do for top 1000 var genes
+illumina <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/plot_rds/Fig1/illumina_obj.rds')
+ont <- readRDS('/atium/Data/projects/sheridansinglecell/R2C2/Data/plot_rds/Fig1/ont_obj.rds')
+
+#Get average exp for each cell type
+ill.av_exp <- AverageExpression(illumina_sub,group.by = 'type')$RNA
+ont.av_exp <- AverageExpression(ont_sub,group.by = 'type')$RNA
+genes <- intersect(VariableFeatures(illumina),VariableFeatures(ont))
+
+ont.av_exp <- ont.av_exp[genes,]
+ill.av_exp <- ill.av_exp[genes,]
+
+corr_df <- data.frame(array(1,length(colnames(ill.av_exp))))
+
+###Get Spearman correlation values for each comparison
+
+#make corr dataframe (cols are illumina clusters, rows are ont clusters)
+for (celltype in colnames(ill.av_exp)){
+  corr <- vector()
+  for (ct in colnames(ont.av_exp)){
+    corr <- append(corr,cor(c(as.matrix(ill.av_exp[,celltype])),c(as.matrix(ont.av_exp[,ct])),method='spearman'))
+  }
+  corr_df <- cbind(corr_df,as.numeric(corr))
+  
+}
+corr_df <- corr_df[,-1]
+
+#just the celltypes
+rownames(corr_df)<- colnames(ont.av_exp)
+colnames(corr_df)<- colnames(ont.av_exp)
+
+###Make heatmap with correlation values
+
+#ComplexHeatmap
+#plot
+library(dendextend)
+#data <- t(scale(t(corr_df)))
+
+col_fun = colorRamp2(c(0, 1), c("white","red"))
+correlation_plot <- Heatmap(as.matrix(corr_df),col=col_fun,cluster_rows = FALSE,cluster_columns= FALSE,cell_fun = function(j, i, x, y, width, height, fill) {grid.text(sprintf("%.1f", as.matrix(corr_df)[i, j]), x, y, gp = gpar(fontsize = 10))
+})
+```
+
+###########################
+#SUPPLEMENTARY FIGS
+#Knee plots
+```{r}
+library(readr)
+df <- read_tsv('/atium/Data/projects/sheridansinglecell/testing/barcode_count.tsv')
+
+#need the cell barcodes pre-filtering w/ UMIs and stuff
+#Illumina
+ill_dir="/atium/Data/projects/sheridansinglecell/2109_Illumina_NC1/filtered_feature_bc_matrix/"
+ill.data <-Read10X(data.dir = ill_dir)
+illumina <- CreateSeuratObject(counts = ill.data, project = "illumina")
+#ONT
+ont_dir="/atium/Data/projects/sheridansinglecell/R2C2/NC1/Seurat_Input/"
+ont.data <-Read10X(data.dir = ont_dir)
+ont <- CreateSeuratObject(counts = ont.data, project = "ont")
+
+df$Identity <- 'background'
+
+#reformat barcode lists
+illumina_cells <- vector()
+for (code in setdiff(colnames(illumina),colnames(ont))){
+  illumina_cells <- append(illumina_cells, strsplit(code,"-")[[1]][1])
+}
+
+ont_cells <- vector()
+for (code in colnames(ont)){
+    ont_cells <- append(ont_cells, strsplit(code,"-")[[1]][1])
+}
+
+df[df$Barcode%in%illumina_cells,'Identity'] <- "illumina"
+df[df$Barcode%in%ont_cells,'Identity'] <- "ont"
+
+df <- df[order(df$Count,decreasing = TRUE),]
+df$Rank <- seq(1, length(df$Barcode))
+
+kneep <- ggplot(df) + geom_point(size=.25,aes(y=log10(Count),x = log10(Rank),col=factor(Identity,levels=c('ont','illumina','background'))))+scale_color_manual(values = c("#3a3088","#d98f28","#a9a9a9"),labels=c("ont" = "ont and illumina", "illumina"="illumina only", "background"="background"))+theme_bw()
+kneep
+```
